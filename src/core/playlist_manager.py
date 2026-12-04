@@ -135,9 +135,14 @@ class PlaylistManager(QObject):
         path = self._queue[index]["path"]
         if not os.path.isfile(path):
             return
+        previous_index = self._current_index
+        previous_autoplay = self._autoplay_path, self._autoplay_connected
         self._current_index = index
         self._connect_autoplay(path)
-        self._am.set_source(QUrl.fromLocalFile(path).toString())
+        if not self._am.set_source(QUrl.fromLocalFile(path).toString()):
+            self._current_index = previous_index
+            self._autoplay_path, self._autoplay_connected = previous_autoplay
+            return
         if self._config is not None and hasattr(self._config, "remember_mp3_path"):
             self._config.remember_mp3_path(path)
         self.current_changed.emit(index)

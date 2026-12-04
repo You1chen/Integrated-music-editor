@@ -48,6 +48,7 @@ class _TranslationRow(QFrame):
         self._empty_placeholder.setFixedWidth(105)
         layout.addWidget(self._empty_placeholder)
 
+        self._pending_edit = False
         self._trans_edit = QLineEdit()
         self._trans_edit.setPlaceholderText("输入翻译…")
         self._trans_edit.setText(line.translation)
@@ -74,16 +75,21 @@ class _TranslationRow(QFrame):
         self._theme_color = theme_color
         self._is_dark = is_dark
         self._multi_selected = multi_selected
-        if not self._trans_edit.hasFocus():
+        if not self._pending_edit:
             self._trans_edit.setText(line.translation)
         self._restyle()
 
     def _on_text_changed(self, text: str) -> None:
+        self._pending_edit = True
         self.translation_changed.emit(self._index, text)
 
     def _on_editing_finished(self) -> None:
-        """User finished editing the field (Enter or focus loss)."""
-        self.translation_finished.emit(self._index)
+        self.commit_pending_edit()
+
+    def commit_pending_edit(self) -> None:
+        if self._pending_edit:
+            self._pending_edit = False
+            self.translation_finished.emit(self._index)
 
     def _restyle(self) -> None:
         fg = "#eeeeee" if self._is_dark else "#111111"

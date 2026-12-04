@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from collections.abc import Callable
 from dataclasses import dataclass
 from enum import IntEnum, auto
 from typing import Any, Optional
@@ -86,6 +87,7 @@ class AudioManager(QObject):
     def __init__(self, parent: Optional[QObject] = None) -> None:
         super().__init__(parent)
 
+        self.before_source_change: Callable[[QUrl], bool] | None = None
         self._player = QMediaPlayer()
         self._output = QAudioOutput()
         self._player.setAudioOutput(self._output)
@@ -212,13 +214,16 @@ class AudioManager(QObject):
         self.current_time = new_time
         return new_time
 
-    def set_source(self, url: str) -> None:
-        """Set the source and notify consumers before loading or replaying it."""
+    def set_source(self, url: str) -> bool:
+        """Load or replay a source after the application's change guard accepts it."""
+        source = QUrl(url)
+        if source != self._player.source() and self.before_source_change is not None:
+            if not self.before_source_change(source):
+                return False
         # Notify queue owners before QMediaPlayer starts emitting asynchronous
         # status/duration signals.  This lets them cancel a pending autoplay
         # for the source that has just been replaced.
         self.source_changed.emit(url)
-        source = QUrl(url)
         if source == self._player.source() and self._player.mediaStatus() in (
             QMediaPlayer.MediaStatus.LoadedMedia,
             QMediaPlayer.MediaStatus.BufferedMedia,
@@ -227,8 +232,9 @@ class AudioManager(QObject):
             self._player.pause()
             self._player.setPosition(0)
             self.media_loaded.emit()
-            return
+            return True
         self._player.setSource(source)
+        return True
 
     @property
     def cover_image(self):

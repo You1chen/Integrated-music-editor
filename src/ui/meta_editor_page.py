@@ -905,6 +905,9 @@ class MetaEditorPage(QScrollArea):
             )
             return
 
+        if not self._mw.persist_lyric_before_replace():
+            return
+
         self._mw.audio_manager._player.stop()
         self._mw.audio_manager._player.setSource(QUrl())
 
@@ -926,7 +929,8 @@ class MetaEditorPage(QScrollArea):
                 pass
 
         url = QUrl.fromLocalFile(new_path).toString()
-        self._mw.audio_manager.set_source(url)
+        if not self._mw.audio_manager.set_source(url):
+            return
         self._mw.config.remember_mp3_path(new_path)
         self._last_audio_path = new_path
 

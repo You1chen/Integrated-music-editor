@@ -92,16 +92,21 @@ class LrcStateManager(QObject):
         self._undo_stack.append(self._snapshot())
         self._restore(self._redo_stack.pop())
 
-    def init_from_text(self, text: str, options: TrimOptions, select: int = 0) -> None:
-        """Initialize state by parsing LRC text."""
+    def init_from_text(self, text: str, options: TrimOptions, select: int = 0,
+                       *, new_document: bool = False) -> None:
+        """Initialize state, dropping undo history when the source changes."""
         state = parse_lrc(text, options)
+        if new_document:
+            self._undo_stack.clear()
+            self._redo_stack.clear()
         new_select = guard(select, 0, max(0, len(state.lyric) - 1))
         if self.info == state.info and self.lyric == state.lyric:
             if self.select_index != new_select:
                 self.select_index = new_select
                 self.state_changed.emit()
             return
-        self._push_undo()
+        if not new_document:
+            self._push_undo()
         self.info = state.info
         self.lyric = state.lyric
         self.current_index = 0
@@ -190,17 +195,18 @@ class LrcStateManager(QObject):
         )
         self._notify_document_changed()
 
-    def split_line(self, index: int, positions: list[int]) -> None:
-        """Split a lyric line at the given character positions."""
+    def split_line(self, index: int, positions: list[int], *, text: str | None = None) -> int:
+        """Split at character positions, select the second segment, and return the count."""
         if not (0 <= index < len(self.lyric)):
-            return
+            return 0
 
         line = self.lyric[index]
-        text = line.text
+        if text is None:
+            text = line.text
 
         valid = sorted(set(p for p in positions if 0 < p < len(text)))
         if not valid:
-            return
+            return 0
 
         segments: list[str] = []
         prev = 0
@@ -211,7 +217,7 @@ class LrcStateManager(QObject):
 
         segments = [s for s in segments if s]
         if len(segments) <= 1:
-            return
+            return 0
 
         new_lines = [
             LyricLine(
@@ -224,7 +230,9 @@ class LrcStateManager(QObject):
 
         self._push_undo()
         self.lyric[index : index + 1] = new_lines
+        self.select_index = index + 1
         self._notify_document_changed()
+        return len(new_lines)
 
     def append_line(self, after_index: int, time: Optional[float] = None) -> None:
         """Insert a new empty line after *after_index*."""
@@ -370,11 +378,7 @@ class LrcStateManager(QObject):
 
         self._push_undo()
 
-        earliest = min(
-            (self.lyric[i].time
-             for i in sorted_idx if self.lyric[i].time is not None),
-            default=None,
-        )
+        first_time = self.lyric[first_idx].time
         merged_text = " ".join(
             self.lyric[i].text.strip()
             for i in sorted_idx
@@ -382,7 +386,7 @@ class LrcStateManager(QObject):
         )
         first_translation = self.lyric[first_idx].translation
 
-        merged = LyricLine(time=earliest, text=merged_text,
+        merged = LyricLine(time=first_time, text=merged_text,
                            translation=first_translation)
         self.lyric[first_idx:last_idx + 1] = [merged]
 

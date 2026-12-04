@@ -76,22 +76,13 @@ class FooterBar(QWidget):
         text_exts = {"txt", "lrc"}
 
         if ext in audio_exts:
-            self._main_window.config.remember_mp3_path(file_path)
-            self._main_window.audio_manager.set_source(
-                QUrl.fromLocalFile(file_path).toString()
-            )
-            self._main_window.config.set_audio_src(
-                QUrl.fromLocalFile(file_path).toString()
-            )
+            url = QUrl.fromLocalFile(file_path).toString()
+            if self._main_window.audio_manager.set_source(url):
+                self._main_window.config.remember_mp3_path(file_path)
+                self._main_window.config.set_audio_src(url)
         elif ext in text_exts:
-            self._main_window.config.remember_lrc_path(file_path)
             try:
-                with open(file_path, "r", encoding="utf-8") as f:
-                    text = f.read()
-                self._main_window.lrc_state.parse(
-                    text,
-                    self._main_window.trim_options,
-                )
-                self._main_window.content_stack.set_page(PageRoute.EDITOR)
-            except Exception as e:
-                print(f"加载文件失败：{e}")
+                if self._main_window.load_lyric_file(file_path):
+                    self._main_window.content_stack.set_page(PageRoute.EDITOR)
+            except (OSError, UnicodeError) as e:
+                self._main_window.toast_overlay.show_toast("warning", f"加载文件失败：{e}")

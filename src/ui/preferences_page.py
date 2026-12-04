@@ -215,16 +215,7 @@ class PreferencesPage(QScrollArea):
         self._remember_draft_cb.setChecked(self._mw.config.get_remember_draft())
         self._remember_draft_cb.toggled.connect(self._on_toggle_changed)
         file_memory_layout.addRow(
-            "记住草稿（自动保存/加载打轴进度）:", self._remember_draft_cb
-        )
-
-        self._overwrite_source_cb = QCheckBox()
-        self._overwrite_source_cb.setChecked(
-            self._mw.config.get_overwrite_source_on_exit()
-        )
-        self._overwrite_source_cb.toggled.connect(self._on_toggle_changed)
-        file_memory_layout.addRow(
-            "退出时草稿覆写源歌词文件:", self._overwrite_source_cb
+            "启动时恢复未关联歌词文件的草稿:", self._remember_draft_cb
         )
 
         self._remember_lrc_cb = QCheckBox()
@@ -606,7 +597,6 @@ class PreferencesPage(QScrollArea):
         prefs["lang"] = "zh-CN"
         prefs["themeMode"] = self._theme_combo.currentData()
         prefs["rememberDraft"] = self._remember_draft_cb.isChecked()
-        prefs["overwriteSourceOnExit"] = self._overwrite_source_cb.isChecked()
         prefs["rememberLastLrc"] = self._remember_lrc_cb.isChecked()
         prefs["rememberLastMp3"] = self._remember_mp3_cb.isChecked()
         prefs["defaultBrowseDir"] = self._browse_dir_input.text()
@@ -718,9 +708,6 @@ class PreferencesPage(QScrollArea):
         self._remember_draft_cb.setChecked(prefs.get("rememberDraft", True))
         self._remember_draft_cb.blockSignals(False)
 
-        self._overwrite_source_cb.blockSignals(True)
-        self._overwrite_source_cb.setChecked(prefs.get("overwriteSourceOnExit", False))
-        self._overwrite_source_cb.blockSignals(False)
 
         self._remember_lrc_cb.blockSignals(True)
         self._remember_lrc_cb.setChecked(prefs.get("rememberLastLrc", True))

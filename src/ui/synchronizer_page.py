@@ -112,6 +112,7 @@ class SynchronizerPage(QWidget):
 
         self._mw.lrc_state.state_changed.connect(self._refresh_rows)
         self._mw.lrc_state.format_changed.connect(self._refresh_rows)
+        self._mw.lyric_document_replaced.connect(self._on_document_replaced)
 
         theme_events.changed.connect(self._refresh_rows)
 
@@ -333,24 +334,20 @@ class SynchronizerPage(QWidget):
                 )
                 return
 
-            self._mw.lrc_state.init_from_text("", self._mw.trim_options)
-            self._mw.config.set_last_lrc_path(lrc_path)
+            if not self._mw.replace_lyric_document("", lrc_path):
+                return
             self._mw.toast_overlay.show_toast("success", f"已创建新草稿：{os.path.basename(lrc_path)}")
         finally:
             self._resume_after_edit(was_playing)
 
     def _on_import(self) -> None:
-        """Import LRC file: clear draft → smart import → file browser."""
+        """Import LRC file through smart import or the file browser."""
         was_playing = self._pause_for_edit()
-        state = self._mw.lrc_state
 
         timer_was_active = self._mw.audio_manager._timer.isActive()
         self._mw.audio_manager._timer.stop()
 
         try:
-            if len(state.lyric) > 0:
-                state.init_from_text("", self._mw.trim_options)
-
             audio = self._mw.audio_manager
             if audio.src and audio.duration > 0 and self._mw.config.get_enable_smart_import():
                 reply = QMessageBox.question(
@@ -390,19 +387,15 @@ class SynchronizerPage(QWidget):
             "歌词文件 (*.lrc *.txt);;所有文件 (*)",
         )
         if file_path:
-            self._mw.config.remember_lrc_path(file_path)
-
             try:
-                with open(file_path, "r", encoding="utf-8") as f:
-                    text = f.read()
-                self._mw.lrc_state.init_from_text(text, self._mw.trim_options)
-                self._mw.toast_overlay.show_toast("success", "歌词已导入")
-            except Exception as e:
+                if self._mw.load_lyric_file(file_path):
+                    self._mw.toast_overlay.show_toast("success", "歌词已导入")
+            except (OSError, UnicodeError) as e:
                 QMessageBox.warning(self, "错误", f"导入失败：{e}")
 
     def _do_smart_import(self) -> None:
         """Look for ``{audio_stem}.lrc`` next to the MP3 and load it."""
-        mp3_path = self._mw.config.get_last_mp3_path()
+        mp3_path = self._mw.audio_manager.local_path
         if not mp3_path:
             self._mw.toast_overlay.show_toast("warning", "未找到音频文件路径")
             self._file_browser_import()
@@ -411,19 +404,10 @@ class SynchronizerPage(QWidget):
         lrc_path = _mp3_to_lrc_path(mp3_path)
 
         if os.path.exists(lrc_path):
-            if lrc_path == self._mw.config.get_last_lrc_path():
-                with open(lrc_path, "r", encoding="utf-8") as f:
-                    text = f.read()
-                self._mw.lrc_state.init_from_text(text, self._mw.trim_options)
-                self._mw.toast_overlay.show_toast("info", "已是当前歌词文件")
-                return
             try:
-                with open(lrc_path, "r", encoding="utf-8") as f:
-                    text = f.read()
-                self._mw.lrc_state.init_from_text(text, self._mw.trim_options)
-                self._mw.config.remember_lrc_path(lrc_path)
-                self._mw.toast_overlay.show_toast("success", "已加载同名歌词文件")
-            except Exception as e:
+                if self._mw.load_lyric_file(lrc_path):
+                    self._mw.toast_overlay.show_toast("success", "已加载同名歌词文件")
+            except (OSError, UnicodeError) as e:
                 QMessageBox.warning(self, "错误", f"加载歌词文件失败：{e}")
         else:
             reply = QMessageBox.question(
@@ -434,8 +418,8 @@ class SynchronizerPage(QWidget):
                 QMessageBox.StandardButton.Yes,
             )
             if reply == QMessageBox.StandardButton.Yes:
-                self._mw.lrc_state.init_from_text("", self._mw.trim_options)
-                self._mw.toast_overlay.show_toast("success", "已创建新草稿")
+                if self._mw.replace_lyric_document("", lrc_path):
+                    self._mw.toast_overlay.show_toast("success", "已创建新草稿")
             else:
                 self._file_browser_import()
 
@@ -474,16 +458,19 @@ class SynchronizerPage(QWidget):
             "LRC 文件 (*.lrc);;所有文件 (*)",
         )
         if file_path:
+            self.commit_pending_lyric_input()
             text = self._mw.lrc_state.stringify(self._mw.format_options)
-            with open(file_path, "w", encoding="utf-8") as f:
-                f.write(text)
-            self._mw.config.remember_lrc_path(file_path)
-            self._mw.toast_overlay.show_toast("success", "歌词已导出")
+            try:
+                self._mw.config.write_lyric_file(file_path, text)
+                self._mw.toast_overlay.show_toast("success", "歌词已导出")
+            except OSError as e:
+                QMessageBox.warning(self, "错误", f"导出失败：{e}")
         self._resume_after_edit(was_playing)
 
     def _on_edit_text(self) -> None:
         """Open a dialog to directly edit the LRC text."""
         was_playing = self._pause_for_edit()
+        self.commit_pending_lyric_input()
         current_text = self._mw.lrc_state.stringify(self._mw.format_options)
 
         dialog = QDialog(self)
@@ -515,7 +502,7 @@ class SynchronizerPage(QWidget):
 
         if dialog.exec() == QDialog.DialogCode.Accepted:
             new_text = text_edit.toPlainText()
-            self._mw.lrc_state.init_from_text(new_text, self._mw.trim_options)
+            self._mw.lrc_state.parse(new_text, self._mw.trim_options)
             self._do_save()
         self._resume_after_edit(was_playing)
 
@@ -561,14 +548,7 @@ class SynchronizerPage(QWidget):
 
     def _do_save(self) -> None:
         """Overwrite the source LRC file."""
-        text = self._mw.lrc_state.stringify(self._mw.format_options)
-        lrc_path = self._mw.config.get_last_lrc_path()
-        if not lrc_path:
-            mp3_path = self._mw.audio_manager.local_path
-            if mp3_path:
-                lrc_path = _mp3_to_lrc_path(mp3_path)
-                self._mw.config.set_last_lrc_path(lrc_path)
-        ok, msg = self._mw.config.overwrite_lrc(text)
+        ok, msg = self._mw.save_lyric_document()
         if ok:
             self._mw.toast_overlay.show_toast("success", msg)
             self._notify_playlist()
@@ -1294,13 +1274,15 @@ class SynchronizerPage(QWidget):
             return
 
         was_playing = self._pause_for_edit()
-        state.set_text(index, cleaned_text)
-        state.split_line(index, positions)
-
+        self._multi_selected.clear()
+        count = state.split_line(index, positions, text=cleaned_text)
+        if not count:
+            self._resume_after_edit(was_playing)
+            return
         target = state.select_index
+        self._append_target_index = target
         QTimer.singleShot(0, lambda: self._scroll_to_row(target))
 
-        count = len(positions) + 1
         if count == 2:
             self._mw.toast_overlay.show_toast("success", f"第 {index + 1} 行已一分为二")
         else:
@@ -1323,16 +1305,24 @@ class SynchronizerPage(QWidget):
         self._resume_after_edit(bool(self._input_was_playing))
         self._input_was_playing = None
 
-    def _ensure_draft_for_song(self) -> None:
-        """Point the draft at the loaded song's same-name .lrc when none is set."""
-        mp3_path = self._mw.audio_manager.local_path
-        if not mp3_path:
-            return
-        lrc_path = _mp3_to_lrc_path(mp3_path)
-        if os.path.exists(lrc_path) or self._mw.config.get_last_lrc_path():
-            return
-        self._mw.config.set_last_lrc_path(lrc_path)
-        self._mw.toast_overlay.show_toast("success", f"已自动新建草稿：{os.path.basename(lrc_path)}")
+    def commit_pending_lyric_input(self) -> None:
+        """Submit any pending lyric input before saving or switching documents."""
+        for row in tuple(self._trans_rows):
+            row.commit_pending_edit()
+        for row in tuple(self._rows):
+            if row.commit_pending_edit():
+                break
+        if self._lyric_input.toPlainText().strip():
+            self._on_lyric_input_submit()
+
+    def _on_document_replaced(self) -> None:
+        self._multi_selected.clear()
+        self._append_target_index = None
+        self._lyric_input.clear()
+        self._input_was_playing = None
+        self._trans_was_playing = None
+        self._btn_translate.setChecked(False)
+        self._on_translate_toggle()
 
     def _insert_lyric_lines(self, raw: str) -> int:
         """Insert lyric text into the state, one line per lyric."""
@@ -1344,8 +1334,6 @@ class SynchronizerPage(QWidget):
 
         if not lines:
             return 0
-
-        self._ensure_draft_for_song()
 
         state = self._mw.lrc_state
 

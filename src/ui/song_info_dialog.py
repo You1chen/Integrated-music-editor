@@ -371,7 +371,10 @@ class SongInfoDialog(QDialog):
             self._inputs[key].setText(value)
 
         lrc_path = _lrc_path(self._path)
-        if os.path.isfile(lrc_path):
+        if _norm(self._mw.lyric_source_path) == _norm(lrc_path):
+            self._info = dict(self._mw.lrc_state.info)
+            self._old_lines, self._old_meta = _build_plain(self._mw.lrc_state)
+        elif os.path.isfile(lrc_path):
             try:
                 with open(lrc_path, "r", encoding="utf-8") as f:
                     text = f.read()
@@ -405,17 +408,23 @@ class SongInfoDialog(QDialog):
         state = LrcState(info=dict(self._info), lyric=lyric)
         text = stringify_lrc(state, self._mw.format_options)
         lrc_path = _lrc_path(self._path)
+        is_current = (
+            _norm(self._mw.audio_manager.local_path) == _norm(self._path)
+            or _norm(self._mw.lyric_source_path) == _norm(lrc_path)
+        )
+        if is_current and not self._mw.persist_lyric_before_replace():
+            return
         try:
-            with open(lrc_path, "w", encoding="utf-8") as f:
-                f.write(text)
+            self._mw.config.write_lyric_file(lrc_path, text)
         except OSError as e:
             self._mw.toast_overlay.show_toast("warning", f"歌词保存失败：{e}")
             return
         self._mw.toast_overlay.show_toast("success", "歌词已保存")
         self._refresh_playlist()
 
-        if _norm(self._mw.audio_manager.local_path) == _norm(self._path):
-            self._mw.lrc_state.init_from_text(text, self._mw.trim_options)
+        if is_current:
+            self._mw.adopt_lyric_document(text, lrc_path)
+        self._old_lines, self._old_meta = _build_plain(state)
 
     def _refresh_playlist(self) -> None:
         try:

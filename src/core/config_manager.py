@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 from typing import Any, Dict, Optional
 
-from PyQt6.QtCore import QStandardPaths
+from PyQt6.QtCore import QIODevice, QSaveFile, QStandardPaths
 
 from .crypto_utils import encrypt, decrypt
 
@@ -82,8 +83,25 @@ class ConfigManager:
 
     def set_lyric(self, text: str) -> None:
         """Write the draft file to AppData."""
-        with open(self._draft_path, "w", encoding="utf-8") as f:
-            f.write(text)
+        self.write_lyric_file(self._draft_path, text)
+
+    def get_unsourced_archive_path(self, text: str) -> str:
+        digest = hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
+        return os.path.join(self._data_dir, "lyric-recovery", f"{digest}.lrc")
+
+    @staticmethod
+    def write_lyric_file(path: str, text: str) -> None:
+        """Replace a lyric file atomically after the entire UTF-8 write succeeds."""
+        os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+        output = QSaveFile(path)
+        data = text.encode("utf-8")
+        if not output.open(QIODevice.OpenModeFlag.WriteOnly):
+            raise OSError(output.errorString())
+        if output.write(data) != len(data):
+            output.cancelWriting()
+            raise OSError(output.errorString())
+        if not output.commit():
+            raise OSError(output.errorString())
 
     def delete_draft(self) -> None:
         """Delete the draft file if it exists."""
@@ -155,42 +173,6 @@ class ConfigManager:
 
     def get_remember_draft(self) -> bool:
         return self.get_preferences().get("rememberDraft", True)
-
-    def get_overwrite_source_on_exit(self) -> bool:
-        """Whether to overwrite the source LRC file with draft content on exit."""
-        return self.get_preferences().get("overwriteSourceOnExit", False)
-
-    def overwrite_lrc(self, text: str) -> tuple[bool, str]:
-        """Overwrite the source LRC file with *text*; returns (success, message)."""
-        lrc_path = self.get_last_lrc_path()
-        if not lrc_path:
-            return False, "未找到源歌词文件 — 请先导入歌词文件或新建草稿"
-
-        lrc_stem = os.path.splitext(os.path.basename(lrc_path))[0]
-
-        mp3_path = self.get_last_mp3_path()
-        if mp3_path and os.path.isfile(mp3_path):
-            mp3_stem = os.path.splitext(os.path.basename(mp3_path))[0]
-            if mp3_stem != lrc_stem:
-                return False, (
-                    f"音频「{mp3_stem}」与歌词文件「{lrc_stem}」不匹配，"
-                    f"拒绝覆写以防止张冠李戴"
-                )
-            lrc_dir = os.path.normcase(os.path.normpath(os.path.dirname(lrc_path)))
-            mp3_dir = os.path.normcase(os.path.normpath(os.path.dirname(mp3_path)))
-            if lrc_dir != mp3_dir:
-                return False, (
-                    f"歌词文件目录与音频不一致"
-                    f"（音频: {mp3_path}），拒绝跨目录覆写"
-                )
-
-        try:
-            os.makedirs(os.path.dirname(lrc_path), exist_ok=True)
-            with open(lrc_path, "w", encoding="utf-8") as f:
-                f.write(text)
-            return True, "歌词已保存"
-        except OSError as e:
-            return False, f"写入失败：{e}"
 
     def get_default_browse_dir(self) -> str:
         return self.get_preferences().get("defaultBrowseDir", "D:/歌手")

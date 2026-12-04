@@ -95,11 +95,13 @@ class _LyricRow(QFrame):
         self._display_stack.addWidget(self._text_label)
 
         self._edit_input = QLineEdit()
+        self._edit_input.setProperty("lyricCursorSplit", True)
         self._edit_input.returnPressed.connect(self._on_edit_confirm)
         self._edit_input.installEventFilter(self)
         self._display_stack.addWidget(self._edit_input)
 
         self._split_input = QTextEdit()
+        self._split_input.setProperty("lyricCursorSplit", True)
         self._split_input.setFixedHeight(44)
         self._split_input.setTabChangesFocus(True)
         self._split_input.textChanged.connect(self._on_split_text_changed)
@@ -167,12 +169,27 @@ class _LyricRow(QFrame):
 
     def exit_edit_mode(self) -> None:
         """Exit both edit and split modes."""
-        self._exit_edit_mode(save=True)
-        self._exit_split_mode()
+        if self._display_stack.currentIndex() == 1:
+            self._exit_edit_mode(save=True)
+        elif self._display_stack.currentIndex() == 2:
+            text = self._split_input.toPlainText()
+            if self._marker_split_result(text) is not None:
+                self._do_marker_split()
+            else:
+                self._exit_split_mode()
+                if text != self._line.text:
+                    self.lyric_text_changed.emit(self._index, " ".join(text.splitlines()))
+
+    def commit_pending_edit(self) -> bool:
+        if self._display_stack.currentIndex() == 0:
+            return False
+        self.exit_edit_mode()
+        return True
 
     def _exit_edit_mode(self, save: bool = True) -> None:
         """Leave edit mode, optionally saving changes."""
         in_edit = self._display_stack.currentIndex() == 1
+        self._display_stack.setCurrentIndex(0)
         if save and in_edit:
             new_text = self._edit_input.text()
             if new_text != self._line.text:
@@ -182,7 +199,6 @@ class _LyricRow(QFrame):
                     self.lyric_split_done.emit(self._index, cleaned, positions)
                 else:
                     self.lyric_text_changed.emit(self._index, new_text)
-        self._display_stack.setCurrentIndex(0)
 
     def enter_split_mode(self) -> None:
         """Switch to inline split mode (expands row for QTextEdit)."""
@@ -277,14 +293,23 @@ class _LyricRow(QFrame):
 
         self._split_input.setExtraSelections(extra_selections)
 
-    def _do_cursor_split(self) -> None:
-        """Ctrl+Enter: split at the current cursor position."""
-        cursor = self._split_input.textCursor()
-        pos = cursor.position()
-        text = self._split_input.toPlainText()
-        if 0 < pos < len(text):
-            self.lyric_split_done.emit(self._index, text, [pos])
-        self._exit_split_mode()
+    def _do_cursor_split(self, *, inline: bool = False) -> None:
+        """Ctrl+Enter: split at the current cursor position in either editor."""
+        if inline:
+            text = self._edit_input.text()
+            offset = self._edit_input.cursorPosition()
+        else:
+            text = self._split_input.toPlainText()
+            offset = self._split_input.textCursor().position()
+        # Qt counts UTF-16 code units, Python slices Unicode characters.
+        pos = len(text.encode("utf-16-le")[:offset * 2].decode("utf-16-le", errors="ignore"))
+        if not 0 < pos < len(text):
+            return
+        if inline:
+            self._exit_edit_mode(save=False)
+        else:
+            self._exit_split_mode()
+        self.lyric_split_done.emit(self._index, text, [pos])
 
     def _do_marker_split(self) -> None:
         """Enter: split at all '//' marker positions."""
@@ -294,8 +319,8 @@ class _LyricRow(QFrame):
             self._exit_split_mode()
             return
         cleaned, split_positions = result
-        self.lyric_split_done.emit(self._index, cleaned, split_positions)
         self._exit_split_mode()
+        self.lyric_split_done.emit(self._index, cleaned, split_positions)
 
     def eventFilter(self, obj, event):
         """Intercept Escape / Enter in edit and split inputs."""
@@ -304,6 +329,10 @@ class _LyricRow(QFrame):
             if obj == self._edit_input:
                 if event.key() == Qt.Key.Key_Escape:
                     self._exit_edit_mode(save=False)
+                    return True
+                if (event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter)
+                        and event.modifiers() & Qt.KeyboardModifier.ControlModifier):
+                    self._do_cursor_split(inline=True)
                     return True
             elif obj == self._split_input:
                 key = event.key()

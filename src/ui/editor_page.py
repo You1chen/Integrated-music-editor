@@ -139,14 +139,9 @@ class EditorPage(QWidget):
             "歌词文件 (*.lrc *.txt);;所有文件 (*)",
         )
         if file_path:
-            self._mw.config.remember_lrc_path(file_path)
-
             try:
-                with open(file_path, "r", encoding="utf-8") as f:
-                    text = f.read()
-                self.text_edit.setPlainText(text)
-                self._parse_current_text()
-            except Exception as e:
+                self._mw.load_lyric_file(file_path)
+            except (OSError, UnicodeError) as e:
                 QMessageBox.warning(self, "错误", f"加载文件失败：{e}")
 
     def _on_copy(self) -> None:

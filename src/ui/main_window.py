@@ -35,6 +35,7 @@ class MainWindow(QMainWindow):
 
     liked_changed = pyqtSignal(str, bool)
     preferences_changed = pyqtSignal(dict)
+    lyric_document_replaced = pyqtSignal()
 
     def __init__(self) -> None:
         super().__init__()
@@ -58,7 +59,8 @@ class MainWindow(QMainWindow):
 
         self._closing = False
         self._restoring_draft = False
-        self._last_audio_for_lrc: str = ""
+        self._lyric_source_path = ""
+        self._saved_lyric_text = ""
 
         self._pending_theme: dict | None = None
         self._prefs_debounce = QTimer(self)
@@ -103,44 +105,9 @@ class MainWindow(QMainWindow):
         self._connect_signals()
 
         self._restoring_draft = True
-        if self.config.get_remember_draft():
-            saved_lyric = self.config.get_lyric()
-            if saved_lyric:
-                self.lrc_state.init_from_text(
-                    text=saved_lyric,
-                    options=self._trim_options,
-                    select=self.config.get_select_index(),
-                )
-            self.config.delete_draft()
-
-        if self.config.get_remember_last_mp3():
-            last_mp3 = self.config.get_last_mp3_path()
-            if last_mp3:
-                if os.path.exists(last_mp3):
-                    url = QUrl.fromLocalFile(last_mp3).toString()
-                    self.config.set_audio_src(url)
-                    self.audio_manager.set_source(url)
-        if not self.audio_manager.src:
-            saved_src = self.config.get_audio_src()
-            if saved_src:
-                self.audio_manager.set_source(saved_src)
-
-        if self.config.get_remember_last_lrc():
-            last_lrc = self.config.get_last_lrc_path()
-            if last_lrc:
-                if os.path.exists(last_lrc):
-                    try:
-                        with open(last_lrc, "r", encoding="utf-8") as f:
-                            text = f.read()
-                        self.lrc_state.init_from_text(
-                            text=text,
-                            options=self._trim_options,
-                            select=self.config.get_select_index(),
-                        )
-                    except Exception:
-                        pass
-
+        self._restore_lyric_session()
         self._restoring_draft = False
+        self.audio_manager.before_source_change = self._prepare_audio_source
 
         self.content_stack.set_page(PageRoute.HOME)
 
@@ -155,6 +122,14 @@ class MainWindow(QMainWindow):
         """App-wide event filter that routes keyboard events."""
         if event.type() != QEvent.Type.KeyPress:
             return super().eventFilter(obj, event)
+
+        if (
+            isinstance(obj, (QLineEdit, QTextEdit))
+            and obj.property("lyricCursorSplit")
+            and event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter)
+            and event.modifiers() & Qt.KeyboardModifier.ControlModifier
+        ):
+            return False  # Let the lyric editor handle Ctrl+Enter before global playback.
 
         if (
             self.keybinding_manager.get_matched_action(event)
@@ -175,9 +150,8 @@ class MainWindow(QMainWindow):
             return True
 
         focus_widget = QApplication.focusWidget()
-        if focus_widget is not None and isinstance(
-            focus_widget, (QLineEdit, QPlainTextEdit, QTextEdit)
-        ):
+        text_inputs = (QLineEdit, QPlainTextEdit, QTextEdit)
+        if isinstance(obj, text_inputs) or isinstance(focus_widget, text_inputs):
             return super().eventFilter(obj, event)
 
         sync_page = self.content_stack._pages.get(PageRoute.SYNCHRONIZER)
@@ -229,31 +203,18 @@ class MainWindow(QMainWindow):
         return super().eventFilter(obj, event)
 
     def closeEvent(self, event) -> None:
-        """Commit focused editors before persisting the final draft."""
+        """Persist current lyrics before shutting down the UI and media workers."""
         self._closing = True
-        focused = QApplication.focusWidget()
-        if focused is not None and self.isAncestorOf(focused):
-            focused.clearFocus()
+        if not self.persist_lyric_before_replace():
+            self._closing = False
+            event.ignore()
+            return
         if self._playlist_panel is not None:
             self._playlist_panel.shutdown()
         waveform = getattr(self.footer_bar.audio_controls, "_waveform", None)
         if waveform is not None:
             waveform.shutdown()
-        if len(self.lrc_state.lyric) > 0:
-            self.audio_manager._timer.stop()
-            self._closing = True
-
-            if self.config.get_overwrite_source_on_exit():
-                text = self.lrc_state.stringify(self._format_options)
-                self.config.overwrite_lrc(text)
-
-            if self.config.get_remember_draft():
-                text = self.lrc_state.stringify(self._format_options)
-                self.config.set_lyric(text)
-
-            self.lrc_state.init_from_text("", self._trim_options)
-
-        self._closing = True
+        self.audio_manager._timer.stop()
         super().closeEvent(event)
 
     def handle_global_key(self, event: QKeyEvent) -> bool:
@@ -358,7 +319,6 @@ class MainWindow(QMainWindow):
 
         self.audio_manager.state_changed.connect(self._on_audio_state_changed)
         self.audio_manager.error_occurred.connect(self._on_audio_error)
-        self.audio_manager.duration_changed.connect(self._on_duration_loaded)
 
         self.lrc_state.state_changed.connect(self._save_select_index)
 
@@ -372,53 +332,144 @@ class MainWindow(QMainWindow):
     def _on_audio_error(self, message: str) -> None:
         print(message)
 
-    def _on_duration_loaded(self, duration: float) -> None:
+    @property
+    def lyric_source_path(self) -> str:
+        return self._lyric_source_path
+
+    def _restore_lyric_session(self) -> None:
+        audio = self.config.get_last_mp3_path() if self.config.get_remember_last_mp3() else ""
+        url = QUrl.fromLocalFile(audio) if os.path.isfile(audio) else QUrl(self.config.get_audio_src())
+        recent = self.config.get_last_lrc_path() if self.config.get_remember_last_lrc() else ""
         try:
-            from ..core.lrc_parser import convert_time_to_tag
-            self.lrc_state.set_info(
-                "length",
-                convert_time_to_tag(duration, self._format_options.fixed, False),
-            )
-            print("音频已载入")
-        except Exception:
-            pass
+            if recent and os.path.isfile(recent):
+                with open(recent, encoding="utf-8-sig") as stream:
+                    self.adopt_lyric_document(stream.read(), recent)
+            elif not url.isEmpty():
+                self._prepare_audio_source(url)
+        except (OSError, UnicodeError) as error:
+            self._warn_lyric(f"上次的歌词无法读取：{error}")
 
-        self._try_load_matching_lrc()
-
-    def _try_load_matching_lrc(self) -> None:
-        """Load a .lrc or .txt file with the same stem as the audio, if present."""
-        src = self.audio_manager.src
-        if not src:
-            return
-        path = QUrl(src).toLocalFile()
-        if not path or not os.path.isfile(path):
-            return
-
-        previous_audio = self._last_audio_for_lrc
-        self._last_audio_for_lrc = path
-
-        base, _ = os.path.splitext(path)
-        for ext in (".lrc", ".txt"):
-            lrc_path = base + ext
-            if not os.path.exists(lrc_path):
-                continue
+        if self.config.get_remember_draft():
             try:
-                with open(lrc_path, "r", encoding="utf-8") as f:
-                    text = f.read()
-                self.lrc_state.init_from_text(
-                    text=text,
-                    options=self._trim_options,
-                    select=0,
-                )
-                self.config.remember_lrc_path(lrc_path)
-                print(f"已自动加载同名歌词：{os.path.basename(lrc_path)}")
-            except Exception:
-                pass
-            return
+                draft = self.config.get_lyric()
+                if draft and draft.splitlines() != self._saved_lyric_text.splitlines():
+                    # Older versions did not record which file the recovery draft belonged to.
+                    self.adopt_lyric_document(draft)
+                    self._saved_lyric_text = ""
+            except (OSError, UnicodeError) as error:
+                self._warn_lyric(f"恢复草稿失败：{error}")
+        if not url.isEmpty():
+            self.config.set_audio_src(url.toString())
+            self.audio_manager.set_source(url.toString())
 
-        if previous_audio and previous_audio != path:
-            self.lrc_state.init_from_text("", self._trim_options)
-            self.config.set_last_lrc_path("")
+    def _warn_lyric(self, message: str) -> None:
+        self.toast_overlay.show_toast("warning", message)
+
+    def _commit_lyric_inputs(self) -> None:
+        focused = QApplication.focusWidget()
+        if focused is not None and self.isAncestorOf(focused):
+            focused.clearFocus()
+        sync = self.content_stack._pages.get(PageRoute.SYNCHRONIZER)
+        if sync is not None:
+            sync.commit_pending_lyric_input()
+
+    def _write_current_lyric(self) -> tuple[bool, str]:
+        text = self.lrc_state.stringify(self._format_options)
+        path = self._lyric_source_path
+        if not path:
+            path = self.config.get_unsourced_archive_path(text)
+        try:
+            self.config.write_lyric_file(path, text)
+        except OSError as error:
+            return False, f"歌词保存失败，已保留当前编辑：{error}"
+        self._saved_lyric_text = text
+        if self._lyric_source_path:
+            return True, "歌词已保存"
+        return True, f"无关联歌词文件，已保存到恢复目录：{path}"
+
+    def save_lyric_document(self) -> tuple[bool, str]:
+        self._commit_lyric_inputs()
+        return self._write_current_lyric()
+
+    def persist_lyric_before_replace(self) -> bool:
+        self._commit_lyric_inputs()
+        text = self.lrc_state.stringify(self._format_options)
+        if text != self._saved_lyric_text:
+            ok, message = self._write_current_lyric()
+            if not ok:
+                self._warn_lyric(message)
+                return False
+            if not self._lyric_source_path:
+                self.toast_overlay.show_toast("info", message)
+        if self._closing:
+            try:
+                if not self._lyric_source_path and text and self.config.get_remember_draft():
+                    self.config.set_lyric(text)
+                else:
+                    self.config.delete_draft()
+            except OSError as error:
+                self._warn_lyric(f"草稿恢复文件无法更新：{error}")
+                return False
+        return True
+
+    def adopt_lyric_document(self, text: str, path: str = "") -> None:
+        self._lyric_source_path = path
+        self.lrc_state.init_from_text(text, self._trim_options, new_document=True)
+        self._saved_lyric_text = self.lrc_state.stringify(self._format_options)
+        if not self._restoring_draft:
+            try:
+                self.config.remember_lrc_path(path)
+            except OSError as error:
+                self._warn_lyric(f"无法记住歌词路径：{error}")
+        self.lyric_document_replaced.emit()
+
+    def replace_lyric_document(self, text: str, path: str = "") -> bool:
+        if not self.persist_lyric_before_replace():
+            return False
+        self.adopt_lyric_document(text, path)
+        return True
+
+    def load_lyric_file(self, path: str) -> bool:
+        if self._lyric_source_path and os.path.normcase(os.path.abspath(path)) == os.path.normcase(
+            os.path.abspath(self._lyric_source_path)
+        ):
+            return True
+        with open(path, encoding="utf-8-sig") as stream:
+            text = stream.read()
+        return self.replace_lyric_document(text, path)
+
+    def _prepare_audio_source(self, url: QUrl) -> bool:
+        if not self.persist_lyric_before_replace():
+            return False
+        audio = url.toLocalFile()
+        if not os.path.isfile(audio):
+            self.adopt_lyric_document("")
+            return True
+        stem = os.path.splitext(audio)[0]
+        lrc_path = stem + ".lrc"
+        for path in (lrc_path, stem + ".txt"):
+            if os.path.isfile(path):
+                try:
+                    with open(path, encoding="utf-8-sig") as stream:
+                        text = stream.read()
+                except (OSError, UnicodeError) as error:
+                    self._warn_lyric(f"无法读取新曲目的歌词：{error}")
+                    return False
+                if path == lrc_path:
+                    self.adopt_lyric_document(text, path)
+                    return True
+                break
+        else:
+            text = ""
+        try:
+            # A same-name TXT can seed the new LRC without changing the TXT.
+            with open(lrc_path, "x", encoding="utf-8", newline="") as stream:
+                stream.write(text)
+        except OSError as error:
+            self._warn_lyric(f"无法新建同名歌词文件：{error}")
+            return False
+        self.adopt_lyric_document("", lrc_path)
+        return True
 
     def _on_sync_page_changed(self, active: bool) -> None:
         if active:
@@ -739,11 +790,12 @@ class MainWindow(QMainWindow):
              "• Delete → 彻底删除选中的歌词行\n"
              "• 双击歌词文字 → 内联编辑文本\n"
              "• 右键菜单 → 编辑 / 拆分 / 追加新行\n"
-             "• Ctrl+H → 合并相邻选中行为一行"),
+             "• Ctrl+H → 合并相邻选中行，保留首行的时间戳"),
             ("⑥ 保存导出",
              "• Ctrl+S 保存 → 直接覆盖源歌词文件\n"
              "• Ctrl+Shift+S 导出 → 另存为新文件\n"
-             "• 退出时可选自动覆写源文件（在设置中配置）"),
+             "• 退出、切歌或导入另一份歌词前会自动保存修改\n"
+              "• 新曲目没有同名 LRC 时会自动创建"),
         ]
         for title, desc in steps:
             _section(lay_flow, title, desc)
@@ -764,13 +816,14 @@ class MainWindow(QMainWindow):
              "• 所有删除操作均可 Ctrl+Z 撤销"),
             ("🔗 合并歌词行",
              "• Ctrl+H → 将选中的相邻行合并为一行\n"
-             "• 合并取最早的时间戳，拼接所有文本内容\n"
+             "• 合并保留首行的时间戳，拼接所有文本内容\n"
              "• 仅相邻行可合并（不相邻会提示错误）\n"
              "• 示例：选中第 1,2,3 行按 Ctrl+H → 合并为一行"),
             ("✂️ 拆分歌词行",
              "• Ctrl+D 或右键菜单「拆分」→ 进入拆分模式\n"
              "• 在文本中插入 // 标记拆分位置，按 Enter 确认\n"
-             "• 或在光标位置按 Ctrl+Enter 直接拆分\n"
+             "• 单行编辑或拆分模式下按 Ctrl+Enter，在光标处拆分\n"
+             "• 拆分后选中第二行，多处拆分时也是如此\n"
              "• // 标记会被完全移除，不会出现在最终歌词中"),
             ("📝 追加和复制",
              "• Ctrl+右键 点击歌词行 → 在该行下方追加空行（继承时间戳）\n"
