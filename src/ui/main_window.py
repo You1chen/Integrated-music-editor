@@ -189,8 +189,6 @@ class MainWindow(QMainWindow):
                     InputAction.TOGGLE_PLAY,
                     InputAction.INCREASE_RATE,
                     InputAction.DECREASE_RATE,
-                    InputAction.PREV_SONG,
-                    InputAction.NEXT_SONG,
                 ):
                     return True
 
@@ -353,9 +351,15 @@ class MainWindow(QMainWindow):
             try:
                 draft = self.config.get_lyric()
                 if draft and draft.splitlines() != self._saved_lyric_text.splitlines():
-                    # Older versions did not record which file the recovery draft belonged to.
-                    self.adopt_lyric_document(draft)
-                    self._saved_lyric_text = ""
+                    if self._lyric_source_path:
+                        # Legacy drafts have no source identity. Keep both documents intact.
+                        path = self.config.get_unsourced_archive_path(draft)
+                        self.config.write_lyric_file(path, draft)
+                        self.config.delete_draft()
+                        QTimer.singleShot(0, lambda: self._warn_lyric(f"旧草稿已另存为：{path}"))
+                    else:
+                        self.adopt_lyric_document(draft)
+                        self._saved_lyric_text = ""
             except (OSError, UnicodeError) as error:
                 self._warn_lyric(f"恢复草稿失败：{error}")
         if not url.isEmpty():
@@ -381,7 +385,7 @@ class MainWindow(QMainWindow):
         try:
             self.config.write_lyric_file(path, text)
         except OSError as error:
-            return False, f"歌词保存失败，已保留当前编辑：{error}"
+            return False, f"歌词保存失败，已保留当前编辑\n{path}\n{error}"
         self._saved_lyric_text = text
         if self._lyric_source_path:
             return True, "歌词已保存"
@@ -468,7 +472,7 @@ class MainWindow(QMainWindow):
         except OSError as error:
             self._warn_lyric(f"无法新建同名歌词文件：{error}")
             return False
-        self.adopt_lyric_document("", lrc_path)
+        self.adopt_lyric_document(text, lrc_path)
         return True
 
     def _on_sync_page_changed(self, active: bool) -> None:

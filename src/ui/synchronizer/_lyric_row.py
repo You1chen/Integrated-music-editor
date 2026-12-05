@@ -96,6 +96,7 @@ class _LyricRow(QFrame):
 
         self._edit_input = QLineEdit()
         self._edit_input.setProperty("lyricCursorSplit", True)
+        self._edit_input.setToolTip("将光标放在文字中间，按 Ctrl+Enter 拆分")
         self._edit_input.returnPressed.connect(self._on_edit_confirm)
         self._edit_input.installEventFilter(self)
         self._display_stack.addWidget(self._edit_input)

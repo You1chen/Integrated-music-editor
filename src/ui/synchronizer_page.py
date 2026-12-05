@@ -1239,7 +1239,9 @@ class SynchronizerPage(QWidget):
     def _on_edit_lyric(self, index: int) -> None:
         """Enter inline edit mode on the specified row."""
         if 0 <= index < len(self._rows):
-            self._rows[index].enter_edit_mode()
+            self._on_row_clicked(index)
+            if 0 <= index < len(self._rows):
+                self._rows[index].enter_edit_mode()
 
     def _on_split_lyric(self, index: int) -> None:
         """Enter inline split mode on the specified row."""

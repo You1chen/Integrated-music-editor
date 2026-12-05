@@ -337,10 +337,8 @@ class AudioControls(QWidget):
         self._mode_btn.setToolTip(f"播放模式：{label}")
 
     def set_mode_lock(self, locked: bool) -> None:
-        """Disable mode + prev/next while lyrics are being edited."""
+        """Keep automatic advancement disabled while lyrics are being edited."""
         self._mode_btn.setEnabled(not locked)
-        self._replay_btn.setEnabled(not locked)
-        self._forward_btn.setEnabled(not locked)
 
     def set_rate(self, rate: float) -> None:
         """Apply a playback rate and persist it if the config asks to."""
