@@ -129,10 +129,10 @@ class HomePage(QWidget):
         self._mode_btn.clicked.connect(self._cycle_mode)
         self._lyric_axis.mode_changed.connect(self._sync_actions)
         self._mw.lrc_state.document_changed.connect(self._refresh_song_info)
-        self._mw.audio_manager.media_loaded.connect(self._load_cover)
-        self._mw.audio_manager.source_changed.connect(self._source_changed)
+        self._mw.audio_manager.current_source_changed.connect(self._reload_track)
+        self._mw.audio_manager.file_metadata_changed.connect(self._reload_track)
         theme_events.changed.connect(self._restyle_card)
-        self._load_cover()
+        self._reload_track()
 
     def set_lyric_axis_visible(self, visible: bool) -> None:
         self._lyric_axis.setVisible(visible)
@@ -172,9 +172,11 @@ class HomePage(QWidget):
     def _song_info(self) -> tuple[str, str, str]:
         info = self._mw.lrc_state.info
         audio_path = self._mw.audio_manager.local_path
-        title = info.get("ti") or self._audio_tags.get("title")
+        title = self._audio_tags.get("title") or info.get("ti")
         title = title or os.path.splitext(os.path.basename(audio_path))[0] or "未加载歌曲"
-        return title, info.get("ar") or self._audio_tags.get("artist", ""), info.get("al") or self._audio_tags.get("album", "")
+        artist = self._audio_tags.get("artist") or info.get("ar", "")
+        album = self._audio_tags.get("album") or info.get("al", "")
+        return title, artist, album
 
     def _refresh_song_info(self) -> None:
         title, artist, album = self._song_info()
@@ -198,11 +200,6 @@ class HomePage(QWidget):
                                   config=self._mw.config, parent=self)
         dialog.exec()
         dialog.deleteLater()
-
-    def _source_changed(self, url: str) -> None:
-        if url != self._mw.audio_manager.src:
-            self._audio_tags = {}
-            self._show_placeholder()
 
     def _restyle_card(self) -> None:
         _bg, _fg, theme, dark = get_theme_colors()
@@ -238,9 +235,10 @@ class HomePage(QWidget):
             """)
         self._refresh_song_info()
 
-    def _load_cover(self) -> None:
-        """Read embedded cover art from the audio file using mutagen."""
+    def _reload_track(self) -> None:
+        """Reload tags and embedded artwork for the active local file."""
         path = self._mw.audio_manager.local_path
+        self._cover_btn.setEnabled(bool(path))
         self._audio_tags = _read_tags(path) if path else {}
         if not path:
             self._show_placeholder()
@@ -277,6 +275,8 @@ class HomePage(QWidget):
 
     def _on_browse_cover(self) -> None:
         """Browse for a cover image file, then open the crop dialog."""
+        audio = self._mw.audio_manager
+        source = audio.src
         default_dir = self._mw.config.get_default_cover_browse_dir()
         if not default_dir or not os.path.exists(default_dir):
             default_dir = self._mw.config.get_default_browse_dir()
@@ -292,7 +292,7 @@ class HomePage(QWidget):
 
         from .meta_editor_page import CoverCropDialog
         crop_dialog = CoverCropDialog(file_path, self)
-        if crop_dialog.exec() != CoverCropDialog.DialogCode.Accepted:
+        if crop_dialog.exec() != CoverCropDialog.DialogCode.Accepted or audio.src != source:
             return
 
         self._cover_data, self._cover_mime = crop_dialog.get_result()
@@ -376,14 +376,7 @@ class HomePage(QWidget):
         """Report success and force the meta editor to re-read the file."""
         print("封面已保存到音频文件")
 
-        try:
-            from ..core.constants import PageRoute
-            meta_page = self._mw.content_stack._pages.get(PageRoute.META_EDITOR)
-            if meta_page is not None and hasattr(meta_page, "_last_audio_path"):
-                meta_page._last_audio_path = ""
-        except Exception:
-            pass
-
+        self._mw.audio_manager.notify_file_metadata_changed(self._mw.audio_manager.local_path)
         self._notify_playlist()
 
     def _notify_playlist(self) -> None:

@@ -24,6 +24,7 @@ from PyQt6.QtWidgets import (
 import mutagen
 from mutagen.id3 import ID3
 
+from ..core.audio_manager import extract_embedded_cover_image
 from ..core.lrc_parser import (
     LyricLine,
     LrcState,
@@ -197,28 +198,8 @@ def _set_vc(tags, key: str, value: str) -> None:
 
 def _read_cover(path: str) -> Optional[QPixmap]:
     """Extract the embedded cover as a QPixmap, or None."""
-    try:
-        audio = mutagen.File(path)
-    except Exception:
-        return None
-    if audio is None:
-        return None
-    tags = getattr(audio, "tags", None)
-    data = None
-    if isinstance(tags, ID3):
-        apic = tags.getall("APIC")
-        if apic:
-            data = apic[0].data
-    else:
-        pics = getattr(audio, "pictures", None)
-        if pics:
-            data = pics[0].data
-    if not data:
-        return None
-    pix = QPixmap()
-    if pix.loadFromData(data):
-        return pix
-    return None
+    image = extract_embedded_cover_image(path)
+    return QPixmap.fromImage(image) if image is not None else None
 
 
 def _is_trans_line(text: str) -> bool:
@@ -357,7 +338,9 @@ class SongInfoDialog(QDialog):
 
     def _load(self) -> None:
         pix = _read_cover(self._path)
-        if pix is not None:
+        if pix is None:
+            self._cover_label.setText("无封面")
+        else:
             self._cover_label.setPixmap(
                 pix.scaled(
                     118, 118,
@@ -365,7 +348,6 @@ class SongInfoDialog(QDialog):
                     Qt.TransformationMode.SmoothTransformation,
                 )
             )
-            self._cover_label.setText("")
 
         for key, value in _read_tags(self._path).items():
             self._inputs[key].setText(value)
@@ -394,8 +376,8 @@ class SongInfoDialog(QDialog):
             return
         if _write_tags(self._path, values):
             self._mw.toast_overlay.show_toast("success", "元信息已保存")
+            self._mw.audio_manager.notify_file_metadata_changed(self._path)
             self._refresh_playlist()
-            self._invalidate_meta_page()
         else:
             self._mw.toast_overlay.show_toast("warning", "元信息保存失败")
 
@@ -432,15 +414,6 @@ class SongInfoDialog(QDialog):
             page = self._mw.content_stack._pages.get(PageRoute.PLAYLIST)
             if page is not None and hasattr(page, "refresh_song"):
                 page.refresh_song(self._path)
-        except Exception:
-            pass
-
-    def _invalidate_meta_page(self) -> None:
-        try:
-            from ..core.constants import PageRoute
-            page = self._mw.content_stack._pages.get(PageRoute.META_EDITOR)
-            if page is not None and hasattr(page, "_last_audio_path"):
-                page._last_audio_path = ""
         except Exception:
             pass
 

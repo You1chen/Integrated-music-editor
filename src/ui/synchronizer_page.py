@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import os
 import re
+from contextlib import contextmanager
 from typing import TYPE_CHECKING
 
-from PyQt6.QtCore import QEvent, Qt, QTimer
+from PyQt6.QtCore import QEvent, QPoint, Qt, QTimer
 from PyQt6.QtGui import QFont, QKeyEvent
 from PyQt6.QtWidgets import (
     QCheckBox,
@@ -105,6 +106,11 @@ class SynchronizerPage(QWidget):
         self._trans_rows: list[_TranslationRow] = []
 
         self._suppress_refresh = False
+        self._viewport_anchor = None
+        self._pending_row_scroll = None
+        self._layout_timer = QTimer(self, singleShot=True)
+        self._layout_timer.timeout.connect(self._finish_row_layout)
+        self._layout_settling = False
         self._translation_mode = False
         self._append_target_index: int | None = None
         self._multi_selected: set[int] = set()
@@ -213,9 +219,14 @@ class SynchronizerPage(QWidget):
         )
 
     def _on_translate_toggle(self) -> None:
-        self._translation_mode = self._btn_translate.isChecked()
-        self._btn_pattern_match.setVisible(self._translation_mode)
-        self._rebuild_all()
+        with self._hold_row_layout():
+            if self._translation_mode and not self._btn_translate.isChecked():
+                for row in self._trans_rows:
+                    row.commit_pending_edit()
+            self._translation_mode = self._btn_translate.isChecked()
+            self._btn_pattern_match.setVisible(self._translation_mode)
+            self._sync_translation_widgets()
+            self._refresh_rows()
 
     def _on_translation_changed(self, index: int, text: str) -> None:
         """Pause playback while the user edits a local translation draft."""
@@ -818,14 +829,12 @@ class SynchronizerPage(QWidget):
             event.accept()
             state.undo()
             self._append_target_index = state.select_index
-            self._scroll_to_row(state.select_index)
             return
 
         elif action == InputAction.REDO:
             event.accept()
             state.redo()
             self._append_target_index = state.select_index
-            self._scroll_to_row(state.select_index)
             return
 
         elif action == InputAction.COPY_LINE:
@@ -917,39 +926,105 @@ class SynchronizerPage(QWidget):
             return False
         return super().eventFilter(obj, event)
 
+    @contextmanager
+    def _hold_row_layout(self):
+        """Keep the visible rows in place until Qt finishes updating the layout."""
+        viewport = self._scroll.viewport()
+        bar = self._scroll.verticalScrollBar()
+        if self._viewport_anchor is None:
+            index = next((i for i, row in enumerate(self._rows)
+                          if row.mapTo(viewport, QPoint()).y() + row.height() > 0), 0)
+            row = self._rows[index] if self._rows else None
+            y = row.mapTo(viewport, QPoint()).y() if row is not None else 0
+            self._viewport_anchor = (row, index, y, bar.value())
+            viewport.setUpdatesEnabled(False)
+        self._layout_timer.stop()
+        self._layout_settling = False
+        try:
+            yield
+        finally:
+            self._layout_timer.start(0)
+
+    def _finish_row_layout(self) -> None:
+        if not self._layout_settling:
+            self._rows_layout.activate()
+            self._layout_settling = True
+            self._layout_timer.start(0)
+            return
+        viewport = self._scroll.viewport()
+        anchor = self._viewport_anchor
+        self._viewport_anchor = None
+        selected = self._pending_row_scroll
+        self._pending_row_scroll = None
+        try:
+            if anchor is None:
+                return
+            self._rows_layout.activate()
+            self._rows_layout.activate()
+            row, index, y, value = anchor
+            if self._rows:
+                if row not in self._rows:
+                    row = self._rows[min(index, len(self._rows) - 1)]
+                bar = self._scroll.verticalScrollBar()
+                value = bar.value() + row.mapTo(viewport, QPoint()).y() - y
+            self._scroll.verticalScrollBar().setValue(value)
+            if selected is not None and 0 <= selected < len(self._rows):
+                self._scroll.ensureWidgetVisible(self._rows[selected], 0, 0)
+        finally:
+            viewport.setUpdatesEnabled(True)
+
+    def _remove_row_widget(self, row) -> None:
+        # Hiding a focused translation editor can emit editingFinished.
+        row.blockSignals(True)
+        self._rows_layout.removeWidget(row)
+        row.hide()
+        row.deleteLater()
+
     def _rebuild_all(self) -> None:
-        """Full rebuild: clear and recreate all rows."""
+        """Replace widgets when switching display modes or documents."""
+        with self._hold_row_layout():
+            self._suppress_refresh = True
+            try:
+                for row in (*self._rows, *self._trans_rows):
+                    self._remove_row_widget(row)
+                self._rows.clear()
+                self._trans_rows.clear()
+                prefs = self._mw.config.get_preferences()
+                is_dark = is_dark_theme()
+                for i, line in enumerate(self._mw.lrc_state.lyric):
+                    self._insert_row_widgets(i, line, prefs, is_dark)
+                self._rows_layout.activate()
+            finally:
+                self._suppress_refresh = False
+            self._prev_select_idx = self._mw.lrc_state.select_index
+            self._refresh_rows()
+
+    def _resize_rows(self, lines, prefs, is_dark) -> None:
+        """Adjust the changed range while retaining widgets outside it."""
+        old_count, new_count = len(self._rows), len(lines)
+        shared = min(old_count, new_count)
+        prefix = 0
+        while prefix < shared and self._rows[prefix].line == lines[prefix]:
+            prefix += 1
+        suffix = 0
+        while suffix < shared - prefix and self._rows[-1 - suffix].line == lines[-1 - suffix]:
+            suffix += 1
+        delta = new_count - old_count
         self._suppress_refresh = True
-
-        for row in self._rows:
-            self._rows_layout.removeWidget(row)
-            row.hide()
-            row.deleteLater()
-        self._rows.clear()
-
-        for row in self._trans_rows:
-            self._rows_layout.removeWidget(row)
-            row.hide()
-            row.deleteLater()
-        self._trans_rows.clear()
-
-        state = self._mw.lrc_state
-        prefs = self._mw.config.get_preferences()
-        is_dark = is_dark_theme()
-
-        if self._rows_layout.count() > 0:
-            self._rows_layout.takeAt(self._rows_layout.count() - 1)
-
-        for i, line in enumerate(state.lyric):
-            self._insert_row_widgets(i, line, prefs, is_dark)
-
-        self._rows_layout.addStretch()
-
-        self._suppress_refresh = False
-        self._refresh_rows()
-
-        self._update_input_visibility()
-        self._restyle_input()
+        try:
+            if delta < 0:
+                for i in range(old_count - suffix - 1, new_count - suffix - 1, -1):
+                    self._remove_row_widget(self._rows.pop(i))
+                    if self._translation_mode:
+                        self._remove_row_widget(self._trans_rows.pop(i))
+            else:
+                for i in range(old_count - suffix, new_count - suffix):
+                    self._insert_row_widgets(i, lines[i], prefs, is_dark)
+            for rows in (self._rows, self._trans_rows):
+                for i, row in enumerate(rows):
+                    row.set_lyric_index(i)
+        finally:
+            self._suppress_refresh = False
 
     def _insert_row_widgets(self, i, line, prefs, is_dark) -> None:
         theme_color = prefs.get("themeColor", "#f58ea8")
@@ -979,18 +1054,33 @@ class SynchronizerPage(QWidget):
         self._rows.insert(i, row)
 
         if self._translation_mode:
-            trans_row = _TranslationRow(
-                index=i,
-                line=line,
-                theme_color=theme_color,
-                is_dark=is_dark,
-                parent=self._rows_container,
-            )
-            trans_row.translation_changed.connect(self._on_translation_changed)
-            trans_row.translation_finished.connect(self._on_translation_finished)
-            trans_row.row_clicked.connect(self._on_row_clicked)
-            self._rows_layout.insertWidget(layout_index + 1, trans_row)
-            self._trans_rows.insert(i, trans_row)
+            self._insert_translation_widget(i, line, prefs, is_dark)
+
+    def _sync_translation_widgets(self) -> None:
+        if self._translation_mode:
+            if not self._trans_rows:
+                prefs = self._mw.config.get_preferences()
+                for i, line in enumerate(self._mw.lrc_state.lyric):
+                    self._insert_translation_widget(i, line, prefs, is_dark_theme())
+        else:
+            for row in self._trans_rows:
+                self._remove_row_widget(row)
+            self._trans_rows.clear()
+
+    def _insert_translation_widget(self, i, line, prefs, is_dark) -> None:
+        theme_color = prefs.get("themeColor", "#f58ea8")
+        trans_row = _TranslationRow(
+            index=i,
+            line=line,
+            theme_color=theme_color,
+            is_dark=is_dark,
+            parent=self._rows_container,
+        )
+        trans_row.translation_changed.connect(self._on_translation_changed)
+        trans_row.translation_finished.connect(self._on_translation_finished)
+        trans_row.row_clicked.connect(self._on_row_clicked)
+        self._rows_layout.insertWidget(i * 2 + 1, trans_row)
+        self._trans_rows.insert(i, trans_row)
 
     def _refresh_rows(self) -> None:
         """Update all rows from current state (no rebuild unless count changed)."""
@@ -999,11 +1089,20 @@ class SynchronizerPage(QWidget):
 
         state = self._mw.lrc_state
 
+        if len(self._rows) != len(state.lyric):
+            with self._hold_row_layout():
+                self._multi_selected.clear()
+                self._resize_rows(state.lyric, self._mw.config.get_preferences(), is_dark_theme())
+                self._prev_select_idx = state.select_index
+                self._refresh_rows()
+            return
+
         cur = state.select_index
         prev = getattr(self, "_prev_select_idx", -1)
         self._prev_select_idx = cur
-        if prev != cur and 0 <= prev < len(self._rows):
-            self._rows[prev].exit_edit_mode()
+        if prev != cur and 0 <= prev < len(self._rows) and self._rows[prev].is_editing:
+            with self._hold_row_layout():
+                self._rows[prev].exit_edit_mode()
         prefs = self._mw.config.get_preferences()
         fixed: Fixed = prefs.get("fixed", 3)
         space_start = prefs.get("spaceStart", 1)
@@ -1015,10 +1114,6 @@ class SynchronizerPage(QWidget):
         self._restyle_input()
         self._restyle_space_button()
 
-        if len(self._rows) != len(state.lyric):
-            self._multi_selected.clear()
-            self._rebuild_all()
-            return
 
         n = len(state.lyric)
         self._multi_selected = {i for i in self._multi_selected if 0 <= i < n}
@@ -1282,56 +1377,13 @@ class SynchronizerPage(QWidget):
         if not (0 <= index < len(state.lyric)):
             return
 
-        anchor = self._rows[index]
-        viewport = self._scroll.viewport()
-        scroll_bar = self._scroll.verticalScrollBar()
-        anchor_y = anchor.mapTo(viewport, anchor.rect().topLeft()).y()
-        self._multi_selected.clear()
-        self._suppress_refresh = True
-        viewport.setUpdatesEnabled(False)
-        restore_deferred = False
-        try:
-            count = state.split_line(index, positions, text=cleaned_text)
-            if not count:
-                return
-            anchor.finish_split()
-            prefs = self._mw.config.get_preferences()
-            is_dark = is_dark_theme()
-            for offset in range(1, count):
-                i = index + offset
-                self._insert_row_widgets(i, state.lyric[i], prefs, is_dark)
-            for rows in (self._rows, self._trans_rows):
-                for i in range(index + count, len(rows)):
-                    rows[i]._index = i
-            self._prev_select_idx = state.select_index
-            self._append_target_index = state.select_index
-            self._suppress_refresh = False
-            self._refresh_rows()
-            self._rows_layout.activate()
-            self.setFocus()
-            selected = self._rows[state.select_index]
-
-            def restore_position() -> None:
-                if index + 1 >= len(self._rows) or self._rows[index + 1] is not selected:
-                    return
-                offset = anchor.mapTo(viewport, anchor.rect().topLeft()).y() - anchor_y
-                scroll_bar.setValue(scroll_bar.value() + offset)
-                self._scroll.ensureWidgetVisible(selected, 0, 0)
-
-            restore_position()
-            # QScrollArea can reposition again when the editor's focus and layout events settle.
-            def finish_layout() -> None:
-                try:
-                    restore_position()
-                finally:
-                    viewport.setUpdatesEnabled(True)
-
-            QTimer.singleShot(0, finish_layout)
-            restore_deferred = True
-        finally:
-            self._suppress_refresh = False
-            if not restore_deferred:
-                viewport.setUpdatesEnabled(True)
+        with self._hold_row_layout():
+            self._multi_selected.clear()
+            self._rows[index].finish_split()
+            if state.split_line(index, positions, text=cleaned_text):
+                self._append_target_index = state.select_index
+                self.setFocus()
+                self._pending_row_scroll = state.select_index
 
     def _on_append_lyric(self, index: int) -> None:
         """Append an empty line after the selected row at the current audio position."""
@@ -1367,6 +1419,7 @@ class SynchronizerPage(QWidget):
         self._trans_was_playing = None
         self._btn_translate.setChecked(False)
         self._on_translate_toggle()
+        self._pending_row_scroll = self._mw.lrc_state.select_index
 
     def _insert_lyric_lines(self, raw: str) -> int:
         """Insert lyric text into the state, one line per lyric."""
@@ -1471,9 +1524,10 @@ class SynchronizerPage(QWidget):
 
     def _scroll_to_row(self, index: int) -> None:
         """Scroll so the given row is visible."""
-        if 0 <= index < len(self._rows):
-            row = self._rows[index]
-            self._scroll.ensureWidgetVisible(row, 0, 40)
+        if self._viewport_anchor is not None:
+            self._pending_row_scroll = index
+        elif 0 <= index < len(self._rows):
+            self._scroll.ensureWidgetVisible(self._rows[index], 0, 40)
 
     def _reposition_space_button(self) -> None:
         """Reposition the space button to bottom-right of this widget."""

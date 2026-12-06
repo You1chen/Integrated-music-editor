@@ -78,6 +78,9 @@ class AudioManager(QObject):
     # Lets queue owners cancel a pending operation when another component
     # replaces the source directly (drag/drop, startup restore, etc.).
     source_changed = pyqtSignal(str)
+    # UI consumers can now read the new source, including when it is cleared.
+    current_source_changed = pyqtSignal(QUrl)
+    file_metadata_changed = pyqtSignal()
     meta_data_changed = pyqtSignal()
     media_ended = pyqtSignal()
 
@@ -102,6 +105,7 @@ class AudioManager(QObject):
         self._player.playbackStateChanged.connect(self._on_playback_state_changed)
         self._player.errorOccurred.connect(self._on_error)
         self._player.metaDataChanged.connect(self.meta_data_changed.emit)
+        self._player.sourceChanged.connect(self.current_source_changed.emit)
         self._player.mediaStatusChanged.connect(self._on_media_status_changed)
 
     @property
@@ -234,27 +238,35 @@ class AudioManager(QObject):
         self._player.setSource(source)
         return True
 
+    def notify_file_metadata_changed(self, path: str) -> None:
+        """Refresh current-track consumers after a successful tag write."""
+        current = self.local_path
+        try:
+            is_current = bool(current and os.path.samefile(current, path))
+        except OSError:
+            return
+        if is_current:
+            self.file_metadata_changed.emit()
+
     @property
     def cover_image(self):
         """Return a QPixmap of the embedded cover art, or None when absent."""
-        try:
-            from PyQt6.QtMultimedia import QMediaMetaData
+        from PyQt6.QtGui import QImage, QPixmap
+        from PyQt6.QtMultimedia import QMediaMetaData
+
+        # Qt caches its metadata until the decoder reloads. For local files,
+        # the disk is authoritative, including when a cover has been removed.
+        source = self._player.source()
+        if source.isLocalFile():
+            img = extract_embedded_cover_image(self.local_path)
+            return QPixmap.fromImage(img) if img is not None else None
+        if not source.isEmpty():
             meta = self._player.metaData()
             for key in (QMediaMetaData.Key.CoverArtImage,
                         QMediaMetaData.Key.ThumbnailImage):
-                variant = meta.value(key)
-                if variant is not None and variant.isValid():
-                    from PyQt6.QtGui import QImage, QPixmap
-                    img = variant.value(QImage)
-                    if img and not img.isNull():
-                        return QPixmap.fromImage(img)
-        except Exception:
-            pass
-
-        img = extract_embedded_cover_image(self.local_path)
-        if img is not None:
-            from PyQt6.QtGui import QPixmap
-            return QPixmap.fromImage(img)
+                img = meta.value(key)
+                if isinstance(img, QImage) and not img.isNull():
+                    return QPixmap.fromImage(img)
         return None
 
     def _emit_current_time(self) -> None:

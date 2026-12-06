@@ -66,6 +66,9 @@ class _TranslationRow(QFrame):
     def lyric_index(self) -> int:
         return self._index
 
+    def set_lyric_index(self, index: int) -> None:
+        self._index = index
+
     def update_state(
         self, line: LyricLine, theme_color: str, is_dark: bool,
         multi_selected: bool = False,

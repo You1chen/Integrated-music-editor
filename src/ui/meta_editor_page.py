@@ -546,9 +546,9 @@ class MetaEditorPage(QScrollArea):
 
         layout.addWidget(self._editor)
 
-        self._mw.audio_manager.state_changed.connect(self._on_audio_state_changed)
         self._last_audio_path: str = ""
-
+        self._mw.audio_manager.current_source_changed.connect(self._on_source_changed)
+        self._mw.audio_manager.file_metadata_changed.connect(self._invalidate_metadata)
         self._refresh()
 
     def showEvent(self, event) -> None:
@@ -574,7 +574,7 @@ class MetaEditorPage(QScrollArea):
 
         stem, _ = os.path.splitext(os.path.basename(path))
         self._filename_input.setText(stem)
-
+        self._clear_form()
         self._load_from_audio(path)
 
     def _load_from_audio(self, path: str) -> None:
@@ -686,17 +686,12 @@ class MetaEditorPage(QScrollArea):
         else:
             self._clear_form()
 
-    def _save_to_audio(self, path: str) -> None:
+    def _save_to_audio(self, path: str) -> bool:
         """Write metadata back to *path* using mutagen."""
-        try:
-            audio = mutagen.File(path)
-        except Exception:
-            self._mw.toast_overlay.show_toast("warning", "无法写入音频文件")
-            return
-
+        audio = mutagen.File(path)
         if audio is None:
             QMessageBox.warning(self, "错误", "不支持的音频格式，无法写入元信息")
-            return
+            return False
 
         tags = getattr(audio, "tags", None)
         if tags is None:
@@ -705,7 +700,7 @@ class MetaEditorPage(QScrollArea):
                 tags = audio.tags
             except Exception:
                 QMessageBox.warning(self, "错误", "无法为此文件创建标签")
-                return
+                return False
 
         if isinstance(tags, ID3):
             _set_id3_text(tags, TIT2, self._inputs["title"].text())
@@ -746,10 +741,7 @@ class MetaEditorPage(QScrollArea):
                 )
 
             audio.save()
-            self._mw.toast_overlay.show_toast(
-                "success", "元信息已保存到音频文件"
-            )
-            return
+            return True
 
         if hasattr(tags, "get"):
             _set_vc_text(tags, "title", self._inputs["title"].text())
@@ -774,12 +766,10 @@ class MetaEditorPage(QScrollArea):
                     audio.add_picture(pic)
 
             audio.save()
-            self._mw.toast_overlay.show_toast(
-                "success", "元信息已保存到音频文件"
-            )
-            return
+            return True
 
         QMessageBox.warning(self, "错误", "不支持的音频格式，无法写入元信息")
+        return False
 
     def _clear_form(self) -> None:
         """Reset all inputs to empty."""
@@ -855,12 +845,12 @@ class MetaEditorPage(QScrollArea):
         self._cover_thumbnail.setText("无封面")
         self._cover_info.setText("")
 
-    def _on_audio_state_changed(self, data) -> None:
-        """Refresh when audio source changes (e.g. new file loaded)."""
-        from ..core.audio_manager import AudioState
-        if data.type == AudioState.DURATION_LOADED:
-            self._last_audio_path = ""
-            self._refresh()
+    def _on_source_changed(self) -> None:
+        self._invalidate_metadata()
+        self._refresh()
+
+    def _invalidate_metadata(self) -> None:
+        self._last_audio_path = ""
 
     def _notify_playlist(self, old_path: str, new_path: str) -> None:
         """Tell the playlist page to refresh a song's metadata."""
@@ -886,12 +876,25 @@ class MetaEditorPage(QScrollArea):
             )
             return
 
-        self._save_to_audio(path)
+        if path != self._last_audio_path:
+            self._refresh()
+            self._mw.toast_overlay.show_toast("warning", "请确认最新的元信息后再保存")
+            return
+        try:
+            if not self._save_to_audio(path):
+                return
+        except Exception:
+            self._mw.toast_overlay.show_toast("warning", "元信息保存失败")
+            return
+
+        self._mw.audio_manager.notify_file_metadata_changed(path)
+        self._last_audio_path = path  # This form already contains the saved values.
+        self._notify_playlist(path, "")
+        self._mw.toast_overlay.show_toast("success", "元信息已保存到音频文件")
 
         old_dir = os.path.dirname(path)
         _stem, ext = os.path.splitext(os.path.basename(path))
         if new_stem == _stem:
-            self._notify_playlist(path, "")
             return
 
         new_path = os.path.join(old_dir, new_stem + ext)

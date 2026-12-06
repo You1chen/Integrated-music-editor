@@ -123,6 +123,13 @@ class _LyricRow(QFrame):
         return self._index
 
     @property
+    def line(self) -> LyricLine:
+        return self._line
+
+    def set_lyric_index(self, index: int) -> None:
+        self._index = index
+
+    @property
     def is_editing(self) -> bool:
         """True when the row is in edit or split mode."""
         return self._display_stack.currentIndex() != 0

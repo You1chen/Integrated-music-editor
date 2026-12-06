@@ -90,9 +90,9 @@ class AudioControls(QWidget):
         self._rate_reset_timer.setSingleShot(True)
         self._rate_reset_timer.timeout.connect(self._on_rate_reset)
 
-        self._mw.audio_manager.meta_data_changed.connect(self._refresh_cover)
-        self._mw.audio_manager.duration_changed.connect(self._on_audio_reloaded)
-        self._mw.playlist.current_changed.connect(self._refresh_song_info)
+        self._mw.audio_manager.meta_data_changed.connect(self._refresh_media_cover)
+        self._mw.audio_manager.current_source_changed.connect(self._on_source_changed)
+        self._mw.audio_manager.file_metadata_changed.connect(self._refresh_track_info)
         self._mw.playlist.current_changed.connect(self._refresh_like_state)
         self._mw.playlist.queue_changed.connect(self._refresh_like_state)
         self._mw.liked_changed.connect(self._on_liked_changed)
@@ -126,11 +126,13 @@ class AudioControls(QWidget):
         text_col.addStretch(1)
 
         self._title_label = QLabel("未加载音频")
+        self._title_label.setTextFormat(Qt.TextFormat.PlainText)
         self._title_label.setObjectName("songTitle")
         self._title_label.setFixedWidth(160)
         text_col.addWidget(self._title_label)
 
         self._subtitle_label = QLabel("")
+        self._subtitle_label.setTextFormat(Qt.TextFormat.PlainText)
         self._subtitle_label.setObjectName("songSubtitle")
         self._subtitle_label.setFixedWidth(160)
         text_col.addWidget(self._subtitle_label)
@@ -372,33 +374,18 @@ class AudioControls(QWidget):
 
     def _on_more_clicked(self) -> None:
         from .song_info_dialog import SongInfoDialog
-        song = self._mw.playlist.current_song
         path = self._mw.audio_manager.local_path
-        if song is None and path:
-            song = {
-                "path": path,
-                "title": os.path.splitext(os.path.basename(path))[0],
-                "artist": "",
-                "duration": self._duration,
-            }
-        if song and song.get("path"):
-            SongInfoDialog(self._mw, song, self).exec()
+        if path:
+            SongInfoDialog(self._mw, {"path": path, "title": self._title_label.toolTip()}, self).exec()
 
-    def _refresh_song_info(self, *_args) -> None:
-        """Fill title/subtitle from the queue entry or the audio file."""
-        song = self._mw.playlist.current_song
+    def _refresh_song_info(self) -> None:
+        """Fill title/subtitle from the current file's tags."""
+        from .song_info_dialog import _read_tags
+
         path = self._mw.audio_manager.local_path
-        if song:
-            title = song.get("title") or os.path.splitext(
-                os.path.basename(song["path"])
-            )[0]
-            subtitle = song.get("artist", "") or ""
-        elif path:
-            title = os.path.splitext(os.path.basename(path))[0]
-            subtitle = ""
-        else:
-            title = "未加载音频"
-            subtitle = ""
+        tags = _read_tags(path) if path else {}
+        title = tags.get("title") or os.path.splitext(os.path.basename(path))[0] or "未加载音频"
+        subtitle = tags.get("artist", "")
         self._set_elided(self._title_label, title)
         self._set_elided(self._subtitle_label, subtitle)
         self._more_btn.setEnabled(bool(path))
@@ -430,12 +417,17 @@ class AudioControls(QWidget):
         else:
             self._cover.setPixmap(QPixmap())
 
-    def _on_audio_reloaded(self, _duration: float) -> None:
-        """A new audio file was loaded — refresh everything audio-derived."""
+    def _refresh_media_cover(self) -> None:
+        if not self._mw.audio_manager.local_path:
+            self._refresh_cover()
+
+    def _refresh_track_info(self) -> None:
         self._refresh_cover()
         self._refresh_song_info()
+
+    def _on_source_changed(self) -> None:
+        self._refresh_track_info()
         self._refresh_like_state()
-        self._refresh_volume_icon()
 
     def _on_prev(self) -> None:
         self._mw.playlist.prev()
@@ -581,6 +573,7 @@ class AudioControls(QWidget):
             text or "", Qt.TextElideMode.ElideRight, label.width() - 2
         )
         label.setText(elided)
+        label.setToolTip(text)
 
 
 class _VolumePopup(QDialog):
