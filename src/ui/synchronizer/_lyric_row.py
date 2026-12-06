@@ -190,7 +190,6 @@ class _LyricRow(QFrame):
     def _exit_edit_mode(self, save: bool = True) -> None:
         """Leave edit mode, optionally saving changes."""
         in_edit = self._display_stack.currentIndex() == 1
-        self._display_stack.setCurrentIndex(0)
         if save and in_edit:
             new_text = self._edit_input.text()
             if new_text != self._line.text:
@@ -198,8 +197,17 @@ class _LyricRow(QFrame):
                 if result is not None:
                     cleaned, positions = result
                     self.lyric_split_done.emit(self._index, cleaned, positions)
-                else:
-                    self.lyric_text_changed.emit(self._index, new_text)
+                    return
+                self._display_stack.setCurrentIndex(0)
+                self.lyric_text_changed.emit(self._index, new_text)
+                return
+        self._display_stack.setCurrentIndex(0)
+
+    def finish_split(self) -> None:
+        if self._display_stack.currentIndex() == 2:
+            self._exit_split_mode()
+        else:
+            self._exit_edit_mode(save=False)
 
     def enter_split_mode(self) -> None:
         """Switch to inline split mode (expands row for QTextEdit)."""
@@ -304,12 +312,13 @@ class _LyricRow(QFrame):
             offset = self._split_input.textCursor().position()
         # Qt counts UTF-16 code units, Python slices Unicode characters.
         pos = len(text.encode("utf-16-le")[:offset * 2].decode("utf-16-le", errors="ignore"))
-        if not 0 < pos < len(text):
+        if not text[:pos].strip() or not text[pos:].strip():
+            from PyQt6.QtWidgets import QToolTip
+
+            editor = self._edit_input if inline else self._split_input
+            QToolTip.showText(editor.mapToGlobal(editor.rect().bottomLeft()),
+                              "请把光标移到两段文字之间，再按 Ctrl+Enter。", editor)
             return
-        if inline:
-            self._exit_edit_mode(save=False)
-        else:
-            self._exit_split_mode()
         self.lyric_split_done.emit(self._index, text, [pos])
 
     def _do_marker_split(self) -> None:
@@ -320,12 +329,16 @@ class _LyricRow(QFrame):
             self._exit_split_mode()
             return
         cleaned, split_positions = result
-        self._exit_split_mode()
         self.lyric_split_done.emit(self._index, cleaned, split_positions)
 
     def eventFilter(self, obj, event):
         """Intercept Escape / Enter in edit and split inputs."""
         from PyQt6.QtCore import QEvent
+        if event.type() == QEvent.Type.ShortcutOverride and obj in (self._edit_input, self._split_input):
+            if (event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter)
+                    and event.modifiers() & Qt.KeyboardModifier.ControlModifier):
+                event.accept()
+                return True
         if event.type() == QEvent.Type.KeyPress:
             if obj == self._edit_input:
                 if event.key() == Qt.Key.Key_Escape:
@@ -459,8 +472,10 @@ class _LyricRow(QFrame):
 
     def mouseDoubleClickEvent(self, event) -> None:
         """Double-click on the text area enters edit mode."""
-        if not self._time_btn.geometry().contains(event.pos()):
+        if event.button() == Qt.MouseButton.LeftButton and not self._time_btn.geometry().contains(event.pos()):
+            event.accept()
             self.edit_lyric_requested.emit(self._index)
+            return
         super().mouseDoubleClickEvent(event)
 
     def contextMenuEvent(self, event) -> None:

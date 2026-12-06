@@ -91,6 +91,7 @@ class AudioManager(QObject):
         self._player = QMediaPlayer()
         self._output = QAudioOutput()
         self._player.setAudioOutput(self._output)
+        self._ready_notified = False
 
         self._timer = QTimer()
         self._timer.setTimerType(Qt.TimerType.PreciseTimer)
@@ -224,15 +225,12 @@ class AudioManager(QObject):
         # status/duration signals.  This lets them cancel a pending autoplay
         # for the source that has just been replaced.
         self.source_changed.emit(url)
-        if source == self._player.source() and self._player.mediaStatus() in (
-            QMediaPlayer.MediaStatus.LoadedMedia,
-            QMediaPlayer.MediaStatus.BufferedMedia,
-            QMediaPlayer.MediaStatus.EndOfMedia,
-        ):
-            self._player.pause()
-            self._player.setPosition(0)
-            self.media_loaded.emit()
-            return True
+        # QMediaPlayer ignores setSource() for the current URL. An explicit
+        # reload must release the old decoder/output pipeline, including when
+        # it still reports PlayingState but no longer delivers audible audio.
+        if source == self._player.source():
+            self._player.setSource(QUrl())
+        self._ready_notified = False
         self._player.setSource(source)
         return True
 
@@ -277,7 +275,11 @@ class AudioManager(QObject):
     def _on_media_status_changed(self, status: QMediaPlayer.MediaStatus) -> None:
         """Forward source readiness and natural end-of-media notifications."""
         if status == QMediaPlayer.MediaStatus.LoadedMedia:
-            self.media_loaded.emit()
+            # Qt's FFmpeg backend also enters LoadedMedia on pause. Do not
+            # treat a pause/resume as a fresh load or restart pending autoplay.
+            if not self._ready_notified:
+                self._ready_notified = True
+                self.media_loaded.emit()
         elif status == QMediaPlayer.MediaStatus.EndOfMedia:
             self.media_ended.emit()
 

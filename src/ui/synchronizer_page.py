@@ -57,6 +57,7 @@ class SynchronizerPage(QWidget):
     def __init__(self, main_window: "MainWindow") -> None:
         super().__init__()
         self._mw = main_window
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -109,6 +110,11 @@ class SynchronizerPage(QWidget):
         self._multi_selected: set[int] = set()
         self._input_was_playing: bool | None = None
         self._trans_was_playing: bool | None = None
+        self._seek_verify_timer = QTimer(self)
+        self._seek_verify_timer.setSingleShot(True)
+        self._seek_verify_timer.timeout.connect(self._verify_timestamp)
+        self._verify_target = 0.0
+        self._mw.audio_manager.source_changed.connect(self._seek_verify_timer.stop)
 
         self._mw.lrc_state.state_changed.connect(self._refresh_rows)
         self._mw.lrc_state.format_changed.connect(self._refresh_rows)
@@ -917,60 +923,25 @@ class SynchronizerPage(QWidget):
 
         for row in self._rows:
             self._rows_layout.removeWidget(row)
+            row.hide()
             row.deleteLater()
         self._rows.clear()
 
         for row in self._trans_rows:
             self._rows_layout.removeWidget(row)
+            row.hide()
             row.deleteLater()
         self._trans_rows.clear()
 
         state = self._mw.lrc_state
         prefs = self._mw.config.get_preferences()
-        theme_color = prefs.get("themeColor", "#f58ea8")
         is_dark = is_dark_theme()
 
         if self._rows_layout.count() > 0:
             self._rows_layout.takeAt(self._rows_layout.count() - 1)
 
         for i, line in enumerate(state.lyric):
-            row = _LyricRow(
-                index=i,
-                line=line,
-                fixed=prefs.get("fixed", 3),
-                space_start=prefs.get("spaceStart", 1),
-                space_end=prefs.get("spaceEnd", 0),
-                theme_color=theme_color,
-                is_dark=is_dark,
-                parent=self._rows_container,
-            )
-            row.seek_requested.connect(self._on_seek)
-            row.edit_requested.connect(self._on_edit_timestamp)
-            row.edit_lyric_requested.connect(self._on_edit_lyric)
-            row.split_lyric_requested.connect(self._on_split_lyric)
-            row.lyric_text_changed.connect(self._on_lyric_text_changed)
-            row.lyric_split_done.connect(self._on_lyric_split_done)
-            row.append_requested.connect(self._on_append_lyric)
-            row.row_clicked.connect(self._on_row_clicked)
-            row.multi_select_toggled.connect(self._on_multi_select_toggled)
-            row.delete_requested.connect(self._on_delete_selected)
-            row.merge_requested.connect(self._on_merge_selected)
-            self._rows_layout.addWidget(row)
-            self._rows.append(row)
-
-            if self._translation_mode:
-                trans_row = _TranslationRow(
-                    index=i,
-                    line=line,
-                    theme_color=theme_color,
-                    is_dark=is_dark,
-                    parent=self._rows_container,
-                )
-                trans_row.translation_changed.connect(self._on_translation_changed)
-                trans_row.translation_finished.connect(self._on_translation_finished)
-                trans_row.row_clicked.connect(self._on_row_clicked)
-                self._rows_layout.addWidget(trans_row)
-                self._trans_rows.append(trans_row)
+            self._insert_row_widgets(i, line, prefs, is_dark)
 
         self._rows_layout.addStretch()
 
@@ -979,6 +950,47 @@ class SynchronizerPage(QWidget):
 
         self._update_input_visibility()
         self._restyle_input()
+
+    def _insert_row_widgets(self, i, line, prefs, is_dark) -> None:
+        theme_color = prefs.get("themeColor", "#f58ea8")
+        layout_index = i * (2 if self._translation_mode else 1)
+        row = _LyricRow(
+            index=i,
+            line=line,
+            fixed=prefs.get("fixed", 3),
+            space_start=prefs.get("spaceStart", 1),
+            space_end=prefs.get("spaceEnd", 0),
+            theme_color=theme_color,
+            is_dark=is_dark,
+            parent=self._rows_container,
+        )
+        row.seek_requested.connect(self._on_seek)
+        row.edit_requested.connect(self._on_edit_timestamp)
+        row.edit_lyric_requested.connect(self._on_edit_lyric)
+        row.split_lyric_requested.connect(self._on_split_lyric)
+        row.lyric_text_changed.connect(self._on_lyric_text_changed)
+        row.lyric_split_done.connect(self._on_lyric_split_done)
+        row.append_requested.connect(self._on_append_lyric)
+        row.row_clicked.connect(self._on_row_clicked)
+        row.multi_select_toggled.connect(self._on_multi_select_toggled)
+        row.delete_requested.connect(self._on_delete_selected)
+        row.merge_requested.connect(self._on_merge_selected)
+        self._rows_layout.insertWidget(layout_index, row)
+        self._rows.insert(i, row)
+
+        if self._translation_mode:
+            trans_row = _TranslationRow(
+                index=i,
+                line=line,
+                theme_color=theme_color,
+                is_dark=is_dark,
+                parent=self._rows_container,
+            )
+            trans_row.translation_changed.connect(self._on_translation_changed)
+            trans_row.translation_finished.connect(self._on_translation_finished)
+            trans_row.row_clicked.connect(self._on_row_clicked)
+            self._rows_layout.insertWidget(layout_index + 1, trans_row)
+            self._trans_rows.insert(i, trans_row)
 
     def _refresh_rows(self) -> None:
         """Update all rows from current state (no rebuild unless count changed)."""
@@ -989,9 +1001,9 @@ class SynchronizerPage(QWidget):
 
         cur = state.select_index
         prev = getattr(self, "_prev_select_idx", -1)
+        self._prev_select_idx = cur
         if prev != cur and 0 <= prev < len(self._rows):
             self._rows[prev].exit_edit_mode()
-        self._prev_select_idx = cur
         prefs = self._mw.config.get_preferences()
         fixed: Fixed = prefs.get("fixed", 3)
         space_start = prefs.get("spaceStart", 1)
@@ -1074,15 +1086,12 @@ class SynchronizerPage(QWidget):
             self._scroll_to_row(self._mw.lrc_state.select_index)
             prefs = self._mw.config.get_preferences()
             if prefs.get("autoSeekVerify", False):
-                delay_ms = int(prefs.get("autoSeekDelay", 1.0) * 1000)
+                self._verify_target = seek_time
+                self._seek_verify_timer.start(int(prefs.get("autoSeekDelay", 1.0) * 1000))
 
-                def _seek_back() -> None:
-                    was_paused = audio.paused
-                    audio.current_time = seek_time
-                    if not was_paused and audio.paused:
-                        audio.toggle()
-
-                QTimer.singleShot(delay_ms, _seek_back)
+    def _verify_timestamp(self) -> None:
+        if self.isVisible():
+            self._mw.audio_manager.current_time = self._verify_target
 
     def _on_jump_prev_timestamp(self) -> None:
         """Seek to the previous line's timestamp without changing selection."""
@@ -1256,7 +1265,6 @@ class SynchronizerPage(QWidget):
         old_text = state.lyric[index].text
         if new_text == old_text:
             return
-        was_playing = self._pause_for_edit()
         if not new_text.strip() and old_text.strip():
             state.delete_lines({index})
             self._mw.toast_overlay.show_toast(
@@ -1267,7 +1275,6 @@ class SynchronizerPage(QWidget):
             self._mw.toast_overlay.show_toast(
                 "success", f"第 {index + 1} 行歌词已更新"
             )
-        self._resume_after_edit(was_playing)
 
     def _on_lyric_split_done(self, index: int, cleaned_text: str, positions: list) -> None:
         """Inline split confirmed — update state with the split."""
@@ -1275,21 +1282,56 @@ class SynchronizerPage(QWidget):
         if not (0 <= index < len(state.lyric)):
             return
 
-        was_playing = self._pause_for_edit()
+        anchor = self._rows[index]
+        viewport = self._scroll.viewport()
+        scroll_bar = self._scroll.verticalScrollBar()
+        anchor_y = anchor.mapTo(viewport, anchor.rect().topLeft()).y()
         self._multi_selected.clear()
-        count = state.split_line(index, positions, text=cleaned_text)
-        if not count:
-            self._resume_after_edit(was_playing)
-            return
-        target = state.select_index
-        self._append_target_index = target
-        QTimer.singleShot(0, lambda: self._scroll_to_row(target))
+        self._suppress_refresh = True
+        viewport.setUpdatesEnabled(False)
+        restore_deferred = False
+        try:
+            count = state.split_line(index, positions, text=cleaned_text)
+            if not count:
+                return
+            anchor.finish_split()
+            prefs = self._mw.config.get_preferences()
+            is_dark = is_dark_theme()
+            for offset in range(1, count):
+                i = index + offset
+                self._insert_row_widgets(i, state.lyric[i], prefs, is_dark)
+            for rows in (self._rows, self._trans_rows):
+                for i in range(index + count, len(rows)):
+                    rows[i]._index = i
+            self._prev_select_idx = state.select_index
+            self._append_target_index = state.select_index
+            self._suppress_refresh = False
+            self._refresh_rows()
+            self._rows_layout.activate()
+            self.setFocus()
+            selected = self._rows[state.select_index]
 
-        if count == 2:
-            self._mw.toast_overlay.show_toast("success", f"第 {index + 1} 行已一分为二")
-        else:
-            self._mw.toast_overlay.show_toast("success", f"第 {index + 1} 行已分裂为 {count} 行")
-        self._resume_after_edit(was_playing)
+            def restore_position() -> None:
+                if index + 1 >= len(self._rows) or self._rows[index + 1] is not selected:
+                    return
+                offset = anchor.mapTo(viewport, anchor.rect().topLeft()).y() - anchor_y
+                scroll_bar.setValue(scroll_bar.value() + offset)
+                self._scroll.ensureWidgetVisible(selected, 0, 0)
+
+            restore_position()
+            # QScrollArea can reposition again when the editor's focus and layout events settle.
+            def finish_layout() -> None:
+                try:
+                    restore_position()
+                finally:
+                    viewport.setUpdatesEnabled(True)
+
+            QTimer.singleShot(0, finish_layout)
+            restore_deferred = True
+        finally:
+            self._suppress_refresh = False
+            if not restore_deferred:
+                viewport.setUpdatesEnabled(True)
 
     def _on_append_lyric(self, index: int) -> None:
         """Append an empty line after the selected row at the current audio position."""

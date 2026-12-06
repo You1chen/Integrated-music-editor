@@ -123,13 +123,12 @@ class MainWindow(QMainWindow):
         if event.type() != QEvent.Type.KeyPress:
             return super().eventFilter(obj, event)
 
-        if (
-            isinstance(obj, (QLineEdit, QTextEdit))
-            and obj.property("lyricCursorSplit")
-            and event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter)
-            and event.modifiers() & Qt.KeyboardModifier.ControlModifier
-        ):
-            return False  # Let the lyric editor handle Ctrl+Enter before global playback.
+        if (event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter)
+                and event.modifiers() & Qt.KeyboardModifier.ControlModifier):
+            focus = QApplication.focusWidget()
+            if any(isinstance(widget, (QLineEdit, QTextEdit)) and widget.property("lyricCursorSplit")
+                   for widget in (focus, obj)):
+                return False
 
         if (
             self.keybinding_manager.get_matched_action(event)
