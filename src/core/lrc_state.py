@@ -183,6 +183,27 @@ class LrcStateManager(QObject):
         )
         self._notify_document_changed()
 
+    def shift_timestamps(self, indices: set[int], offset_ms: int, duration_ms: int) -> None:
+        """Shift selected timestamps in one undo step, clamping each result."""
+        if not offset_ms or duration_ms <= 0:
+            return
+        changes = {}
+        for index in indices:
+            if not 0 <= index < len(self.lyric):
+                return
+            line = self.lyric[index]
+            if line.time is None:
+                continue
+            time_ms = round(line.time * 1000)
+            shifted = min(duration_ms, max(0, time_ms + offset_ms))
+            if shifted != time_ms:
+                changes[index] = LyricLine(shifted / 1000, line.text, line.translation)
+        if changes:
+            self._push_undo()
+            for index, line in changes.items():
+                self.lyric[index] = line
+            self._notify_document_changed()
+
     def set_text(self, index: int, text: str) -> None:
         """Set the lyric text on a specific line."""
         if not (0 <= index < len(self.lyric)) or self.lyric[index].text == text:

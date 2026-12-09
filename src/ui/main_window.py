@@ -170,6 +170,8 @@ class MainWindow(QMainWindow):
             action = self.keybinding_manager.get_matched_action(event)
 
             if shift:
+                if QApplication.activeModalWidget() is None and sync_page.select_to_boundary(event):
+                    return True
                 if action == InputAction.SYNC:
                     self.audio_manager.toggle()
                     return True
@@ -809,8 +811,11 @@ class MainWindow(QMainWindow):
             ("🖱️ 多选操作",
              "• Ctrl+左键 点击歌词行 → 加入或移出多选（虚线边框标记）\n"
              "• Ctrl+A → 全选所有歌词行\n"
+             "• Shift+↓ 或 Shift+D → 选中当前行到末行\n"
+             "• Shift+↑ 或 Shift+U → 选中首行到当前行\n"
              "• 单击任意行 → 取消多选，单选该行\n"
              "• Esc → 取消所有选择\n"
+             "• 双击选中行的时间戳 → 按同一差值移动选区，越界的行停在歌头或歌尾\n"
              "• 多选后可以批量删除或合并"),
             ("🗑️ 删除歌词行",
              "• Delete 键 → 删除所有选中的行（完全删除，含时间和翻译）\n"

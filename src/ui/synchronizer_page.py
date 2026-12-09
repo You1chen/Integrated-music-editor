@@ -749,6 +749,8 @@ class SynchronizerPage(QWidget):
 
     def keyPressEvent(self, event: QKeyEvent) -> None:
         """Handle keyboard shortcuts on this page."""
+        if self.select_to_boundary(event):
+            return
         action = self._mw.keybinding_manager.get_matched_action(event)
 
         state = self._mw.lrc_state
@@ -1221,14 +1223,27 @@ class SynchronizerPage(QWidget):
 
     def _on_edit_timestamp(self, index: int) -> None:
         """Open a dialog to manually edit a timestamp."""
+        state = self._mw.lrc_state
+        audio = self._mw.audio_manager
+        line = state.lyric[index]
+        group = self._multi_selected.copy() if index in self._multi_selected else set()
+        batch = len(group) > 1
+        if batch and (line.time is None or not audio.duration):
+            self._mw.toast_overlay.show_toast("warning", "请加载音频，并双击选区内已有时间戳的行")
+            return
+        source = audio.src
+        original_rows = {i: state.lyric[i] for i in (group if batch else {index})}
         was_playing = self._pause_for_edit()
-        line = self._mw.lrc_state.lyric[index]
         prefs = self._mw.config.get_preferences()
-        current_tag = convert_time_to_tag(line.time, prefs.get("fixed", 3)) if line.time is not None else ""
+        fixed = 3 if batch else prefs.get("fixed", 3)
+        current_tag = convert_time_to_tag(line.time, fixed) if line.time is not None else ""
 
         dialog = QInputDialog(self)
-        dialog.setWindowTitle("编辑时间戳")
-        dialog.setLabelText("输入时间戳 (mm:ss.xxx)：")
+        dialog.setWindowTitle("批量平移时间戳" if batch else "编辑时间戳")
+        dialog.setLabelText(
+            "输入基准行的新时间戳，选中行将按相同差值平移（mm:ss.xxx）"
+            if batch else "输入时间戳 (mm:ss.xxx)："
+        )
         dialog.setTextValue(current_tag)
 
         line_edit = dialog.findChild(QLineEdit)
@@ -1244,12 +1259,17 @@ class SynchronizerPage(QWidget):
 
         ok = dialog.exec() == QDialog.DialogCode.Accepted
         new_tag = dialog.textValue()
+        if audio.src != source:
+            return
         if ok and new_tag.strip():
-            self._parse_and_set_time(index, new_tag.strip())
+            if all(0 <= i < len(state.lyric) and state.lyric[i] is old for i, old in original_rows.items()):
+                self._parse_and_set_time(index, new_tag.strip(), group if batch else None)
+            else:
+                self._mw.toast_overlay.show_toast("warning", "歌词已变化，请重新编辑时间戳")
         self._resume_after_edit(was_playing)
 
-    def _parse_and_set_time(self, index: int, tag: str) -> None:
-        """Parse a user-entered timestamp string and set it on the line."""
+    def _parse_and_set_time(self, index: int, tag: str, group: set[int] | None = None) -> None:
+        """Set one timestamp or shift the selected group relative to the clicked line."""
         match = re.match(r"^\[?\s*(\d{1,3}):(\d{1,2}(?:[:.]\d{1,3})?)\s*]?$", tag)
         if not match:
             return
@@ -1257,10 +1277,21 @@ class SynchronizerPage(QWidget):
         ss = float(match.group(2).replace(":", "."))
         time_val = mm * 60 + ss
 
-        self._mw.lrc_state.select(lambda _: index)
-        self._mw.lrc_state.set_time(time_val)
-
+        state = self._mw.lrc_state
         audio = self._mw.audio_manager
+        if group is not None:
+            anchor = state.lyric[index].time
+            if anchor is None or audio.duration <= 0:
+                return
+            offset_ms = round(time_val * 1000) - round(anchor * 1000)
+            if not offset_ms:
+                return
+            state.shift_timestamps(group, offset_ms, round(audio.duration * 1000))
+            time_val = state.lyric[index].time
+        else:
+            state.select(lambda _: index)
+            state.set_time(time_val)
+
         if audio.duration > 0:
             audio.current_time = time_val
             if audio.paused:
@@ -1286,6 +1317,24 @@ class SynchronizerPage(QWidget):
             self._multi_selected.add(index)
         self._mw.lrc_state.select(lambda _: index)
         self._refresh_rows()
+
+    def select_to_boundary(self, event: QKeyEvent) -> bool:
+        """Replace the selection with the current row through either end."""
+        if event.modifiers() != Qt.KeyboardModifier.ShiftModifier:
+            return False
+        state = self._mw.lrc_state
+        current = state.select_index
+        if not 0 <= current < len(state.lyric):
+            return False
+        if event.key() in (Qt.Key.Key_Down, Qt.Key.Key_D):
+            self._multi_selected = set(range(current, len(state.lyric)))
+        elif event.key() in (Qt.Key.Key_Up, Qt.Key.Key_U):
+            self._multi_selected = set(range(current + 1))
+        else:
+            return False
+        self._refresh_rows()
+        event.accept()
+        return True
 
     def _get_effective_selection(self) -> set[int]:
         """Return the indices selected for batch operations."""
