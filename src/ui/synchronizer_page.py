@@ -114,6 +114,7 @@ class SynchronizerPage(QWidget):
         self._translation_mode = False
         self._append_target_index: int | None = None
         self._multi_selected: set[int] = set()
+        self._timestamp_group_anchor: int | None = None
         self._input_was_playing: bool | None = None
         self._trans_was_playing: bool | None = None
         self._seek_verify_timer = QTimer(self)
@@ -895,6 +896,7 @@ class SynchronizerPage(QWidget):
 
         if event.key() == Qt.Key.Key_Escape and not event.modifiers():
             self._multi_selected.clear()
+            self._timestamp_group_anchor = None
             state.deselect()
             self._append_target_index = None
             event.accept()
@@ -1042,6 +1044,7 @@ class SynchronizerPage(QWidget):
             parent=self._rows_container,
         )
         row.seek_requested.connect(self._on_seek)
+        row.timestamp_clicked.connect(self._on_timestamp_clicked)
         row.edit_requested.connect(self._on_edit_timestamp)
         row.edit_lyric_requested.connect(self._on_edit_lyric)
         row.split_lyric_requested.connect(self._on_split_lyric)
@@ -1178,13 +1181,38 @@ class SynchronizerPage(QWidget):
         audio = self._mw.audio_manager
         if audio.duration:
             seek_time = self._get_sync_time()
-            self._mw.lrc_state.next_(seek_time)
-            self._append_target_index = self._mw.lrc_state.select_index
-            self._scroll_to_row(self._mw.lrc_state.select_index)
+            if len(self._multi_selected) > 1:
+                self._sync_selected_group(seek_time)
+            else:
+                self._mw.lrc_state.next_(seek_time)
+                self._append_target_index = self._mw.lrc_state.select_index
+                self._scroll_to_row(self._mw.lrc_state.select_index)
             prefs = self._mw.config.get_preferences()
             if prefs.get("autoSeekVerify", False):
                 self._verify_target = seek_time
                 self._seek_verify_timer.start(int(prefs.get("autoSeekDelay", 1.0) * 1000))
+
+    def _sync_selected_group(self, seek_time: float) -> None:
+        state = self._mw.lrc_state
+        indices = self._multi_selected
+        anchor = self._timestamp_group_anchor
+        if anchor not in indices:
+            anchor = min(indices)
+        line = state.lyric[anchor]
+        duration_ms = round(self._mw.audio_manager.duration * 1000)
+        seek_ms = round(seek_time * 1000)
+        if line.time is None:
+            previous = next((state.lyric[i].time for i in range(anchor - 1, -1, -1)
+                             if state.lyric[i].time is not None), None)
+            reference_ms = round(previous * 1000) if previous is not None else 0
+            offset = seek_ms - reference_ms
+            state.shift_timestamps(indices, offset, duration_ms, stamp_index=anchor)
+        else:
+            offset = seek_ms - round(line.time * 1000)
+            state.shift_timestamps(indices, offset, duration_ms)
+        state.select(lambda _: anchor)
+        self._append_target_index = anchor
+        self._scroll_to_row(anchor)
 
     def _verify_timestamp(self) -> None:
         if self.isVisible():
@@ -1215,6 +1243,11 @@ class SynchronizerPage(QWidget):
                 self._mw.audio_manager.current_time = t
                 return
 
+    def _on_timestamp_clicked(self, index: int) -> None:
+        """Choose the offset reference row when a selected timestamp is clicked."""
+        if index in self._multi_selected:
+            self._timestamp_group_anchor = index
+
     def _on_seek(self, time: float) -> None:
         """Seek audio to a specific time (timestamp button clicked)."""
         audio = self._mw.audio_manager
@@ -1227,16 +1260,18 @@ class SynchronizerPage(QWidget):
         audio = self._mw.audio_manager
         line = state.lyric[index]
         group = self._multi_selected.copy() if index in self._multi_selected else set()
+        anchor_index = self._timestamp_group_anchor if self._timestamp_group_anchor in group else index
+        anchor_line = state.lyric[anchor_index]
         batch = len(group) > 1
-        if batch and (line.time is None or not audio.duration):
-            self._mw.toast_overlay.show_toast("warning", "请加载音频，并双击选区内已有时间戳的行")
+        if batch and (anchor_line.time is None or not audio.duration):
+            self._mw.toast_overlay.show_toast("warning", "请加载音频，并选择一个已有时间戳的基准行")
             return
         source = audio.src
         original_rows = {i: state.lyric[i] for i in (group if batch else {index})}
         was_playing = self._pause_for_edit()
         prefs = self._mw.config.get_preferences()
         fixed = 3 if batch else prefs.get("fixed", 3)
-        current_tag = convert_time_to_tag(line.time, fixed) if line.time is not None else ""
+        current_tag = convert_time_to_tag(anchor_line.time, fixed) if anchor_line.time is not None else ""
 
         dialog = QInputDialog(self)
         dialog.setWindowTitle("批量平移时间戳" if batch else "编辑时间戳")
@@ -1263,7 +1298,7 @@ class SynchronizerPage(QWidget):
             return
         if ok and new_tag.strip():
             if all(0 <= i < len(state.lyric) and state.lyric[i] is old for i, old in original_rows.items()):
-                self._parse_and_set_time(index, new_tag.strip(), group if batch else None)
+                self._parse_and_set_time(anchor_index, new_tag.strip(), group if batch else None)
             else:
                 self._mw.toast_overlay.show_toast("warning", "歌词已变化，请重新编辑时间戳")
         self._resume_after_edit(was_playing)
@@ -1280,14 +1315,15 @@ class SynchronizerPage(QWidget):
         state = self._mw.lrc_state
         audio = self._mw.audio_manager
         if group is not None:
-            anchor = state.lyric[index].time
+            anchor_index = self._timestamp_group_anchor
+            anchor = state.lyric[anchor_index].time if anchor_index in group else state.lyric[index].time
             if anchor is None or audio.duration <= 0:
                 return
             offset_ms = round(time_val * 1000) - round(anchor * 1000)
             if not offset_ms:
                 return
             state.shift_timestamps(group, offset_ms, round(audio.duration * 1000))
-            time_val = state.lyric[index].time
+            time_val = state.lyric[anchor_index].time if anchor_index in group else state.lyric[index].time
         else:
             state.select(lambda _: index)
             state.set_time(time_val)
@@ -1300,6 +1336,7 @@ class SynchronizerPage(QWidget):
     def _on_row_clicked(self, index: int) -> None:
         """User clicked the text area of a row → single-select, clear multi-select."""
         self._multi_selected.clear()
+        self._timestamp_group_anchor = None
         self._mw.lrc_state.select(lambda _: index)
         self._append_target_index = index
         self.setFocus()
@@ -1308,6 +1345,8 @@ class SynchronizerPage(QWidget):
         """Toggle a row in or out of the multi-selection (Ctrl+click)."""
         if index in self._multi_selected:
             self._multi_selected.discard(index)
+            if self._timestamp_group_anchor == index:
+                self._timestamp_group_anchor = None
         else:
             if not self._multi_selected:
                 cur = self._mw.lrc_state.select_index
@@ -1315,6 +1354,7 @@ class SynchronizerPage(QWidget):
                 if 0 <= cur < n and cur != index:
                     self._multi_selected.add(cur)
             self._multi_selected.add(index)
+        self._timestamp_group_anchor = None
         self._mw.lrc_state.select(lambda _: index)
         self._refresh_rows()
 
@@ -1462,6 +1502,7 @@ class SynchronizerPage(QWidget):
 
     def _on_document_replaced(self) -> None:
         self._multi_selected.clear()
+        self._timestamp_group_anchor = None
         self._append_target_index = None
         self._lyric_input.clear()
         self._input_was_playing = None

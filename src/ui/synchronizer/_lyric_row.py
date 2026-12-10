@@ -33,6 +33,7 @@ class _LyricRow(QFrame):
     """One row in the synchronizer: timestamp button + text display."""
 
     seek_requested = pyqtSignal(float)
+    timestamp_clicked = pyqtSignal(int)
     edit_requested = pyqtSignal(int)
     row_clicked = pyqtSignal(int)
     multi_select_toggled = pyqtSignal(int)
@@ -373,12 +374,16 @@ class _LyricRow(QFrame):
 
         modifiers = QApplication.keyboardModifiers()
         if modifiers & Qt.KeyboardModifier.ControlModifier:
+            self.timestamp_clicked.emit(self._index)
             self.edit_requested.emit(self._index)
-        elif self._line.time is not None:
-            self.seek_requested.emit(self._line.time)
+        else:
+            self.timestamp_clicked.emit(self._index)
+            if self._line.time is not None:
+                self.seek_requested.emit(self._line.time)
 
     def _on_time_double_clicked(self) -> None:
-        """Double-click timestamp → edit its value directly."""
+        """Double-click timestamp → edit it or use it as the batch anchor."""
+        self.timestamp_clicked.emit(self._index)
         self.edit_requested.emit(self._index)
 
     def _restyle(self) -> None:
