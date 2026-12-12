@@ -15,7 +15,7 @@ from PyQt6.QtCore import (
     QUrl,
     pyqtSignal,
 )
-from PyQt6.QtMultimedia import QAudioBufferOutput, QAudioOutput, QMediaPlayer
+from PyQt6.QtMultimedia import QAudioOutput, QMediaPlayer
 
 from .lrc_parser import guard
 
@@ -94,10 +94,8 @@ class AudioManager(QObject):
         self._player = QMediaPlayer()
         self._output = QAudioOutput()
         self._player.setAudioOutput(self._output)
-        self._decode_probe = QAudioBufferOutput(self._player)
-        self._player.setAudioBufferOutput(self._decode_probe)
-        self._reset_decode_probe()
-        self._decode_probe.audioBufferReceived.connect(self._on_audio_buffer)
+        # Position/playback state to restore after a deliberate decoder reload.
+        self._pending_resume: tuple[float, bool] | None = None
         self._ready_notified = False
 
         self._timer = QTimer()
@@ -111,28 +109,6 @@ class AudioManager(QObject):
         self._player.metaDataChanged.connect(self.meta_data_changed.emit)
         self._player.sourceChanged.connect(self.current_source_changed.emit)
         self._player.mediaStatusChanged.connect(self._on_media_status_changed)
-
-    @property
-    def decoded_audio_probe(self) -> dict[str, int]:
-        """Decoded output totals; this does not measure device underruns."""
-        return {
-            "buffers": self._decoded_audio_buffers,
-            "frames": self._decoded_audio_frames,
-            "bytes": self._decoded_audio_bytes,
-            "sample_rate": self._decoded_sample_rate,
-        }
-
-    def _reset_decode_probe(self) -> None:
-        self._decoded_audio_frames = 0
-        self._decoded_audio_bytes = 0
-        self._decoded_audio_buffers = 0
-        self._decoded_sample_rate = 0
-
-    def _on_audio_buffer(self, buffer) -> None:
-        self._decoded_audio_buffers += 1
-        self._decoded_audio_frames += buffer.frameCount()
-        self._decoded_audio_bytes += buffer.byteCount()
-        self._decoded_sample_rate = buffer.format().sampleRate()
 
     @property
     def src(self) -> str:
@@ -255,13 +231,14 @@ class AudioManager(QObject):
         # status/duration signals.  This lets them cancel a pending autoplay
         # for the source that has just been replaced.
         self.source_changed.emit(url)
-        # QMediaPlayer ignores setSource() for the current URL. An explicit
-        # reload must release the old decoder/output pipeline, including when
-        # it still reports PlayingState but no longer delivers audible audio.
+        # Reloading the same URL is only needed after metadata changes. Keep the
+        # output pipeline alive for ordinary seek/play calls.
         if source == self._player.source():
+            position = self.current_time
+            playing = not self.paused
+            self._pending_resume = (position, playing)
             self._player.setSource(QUrl())
         self._ready_notified = False
-        self._reset_decode_probe()
         self._player.setSource(source)
         return True
 
@@ -319,6 +296,12 @@ class AudioManager(QObject):
             if not self._ready_notified:
                 self._ready_notified = True
                 self.media_loaded.emit()
+                if self._pending_resume is not None:
+                    position, playing = self._pending_resume
+                    self._pending_resume = None
+                    self.current_time = position
+                    if playing:
+                        self._player.play()
         elif status == QMediaPlayer.MediaStatus.EndOfMedia:
             self.media_ended.emit()
 

@@ -395,15 +395,12 @@ class AudioControls(QWidget):
                     self,
                 ).exec()
             elif selected == probe_action:
-                probe = self._mw.audio_manager.decoded_audio_probe
                 QMessageBox.information(
                     self,
                     "音频解码诊断",
-                    "当前音轨累计解码输出："
-                    f"{probe['buffers']} 个缓冲，{probe['frames']} 帧，"
-                    f"{probe['bytes']} 字节，采样率 {probe['sample_rate']} Hz。\n\n"
-                    "此数据只证明解码器输出，不代表设备已播放；"
-                    "Qt 的 QAudioOutput 未提供 underrun 计数。",
+                    "当前版本不再额外接入解码探针，以免干扰 QAudioOutput。\n\n"
+                    "如果仍发生卡声，请记录发生时的音频设备、系统音量和 Qt 错误提示；"
+                    "QAudioOutput 未公开 underrun 计数。",
                 )
 
     def _refresh_song_info(self) -> None:
