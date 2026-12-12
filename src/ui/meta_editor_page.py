@@ -14,8 +14,8 @@ from PyQt6.QtWidgets import (
     QDialog,
     QDialogButtonBox,
     QFileDialog,
-    QFormLayout,
     QFrame,
+    QGridLayout,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -468,41 +468,35 @@ class MetaEditorPage(QScrollArea):
         layout.addWidget(self._no_audio_label)
 
         self._editor = QWidget()
-        self._editor.setProperty("uiRole", "toolbar")
-        self._editor.setObjectName("metaEditorSurface")
         self._editor.setObjectName("metaEditorSurface")
         editor_layout = QVBoxLayout(self._editor)
         editor_layout.setContentsMargins(0, 0, 0, 0)
-        editor_layout.setSpacing(12)
+        editor_layout.setSpacing(0)
 
         main_split = QHBoxLayout()
-        main_split.setSpacing(12)
+        main_split.setSpacing(30)
 
-        cover_group = QFrame()
-        cover_group.setProperty("uiRole", "panel")
-        cover_vlayout = QVBoxLayout(cover_group)
-        cover_vlayout.setContentsMargins(14, 14, 14, 14)
-        cover_vlayout.setSpacing(8)
+        # Cover column: no card chrome, just artwork and quiet actions.
+        cover_column = QWidget()
+        cover_column.setObjectName("metaCoverColumn")
+        self._cover_column = cover_column
+        cover_vlayout = QVBoxLayout(cover_column)
+        cover_vlayout.setContentsMargins(0, 2, 0, 0)
+        cover_vlayout.setSpacing(12)
         cover_title = QLabel("封面图片")
         cover_title.setProperty("uiRole", "sectionTitle")
         cover_vlayout.addWidget(cover_title)
 
-        picsize = 180
+        picsize = 240
 
         self._cover_thumbnail = QPushButton("无封面")
+        self._cover_thumbnail.setObjectName("metaCoverWell")
         self._cover_thumbnail.setFixedSize(picsize, picsize)
         self._cover_thumbnail.setIconSize(self._cover_thumbnail.size())
         self._cover_thumbnail.setFlat(True)
         self._cover_thumbnail.setCursor(Qt.CursorShape.PointingHandCursor)
         self._cover_thumbnail.setAccessibleName("更换封面图片")
         self._cover_thumbnail.setToolTip("点击更换封面图片")
-        self._cover_thumbnail.setStyleSheet(
-            "QPushButton {"
-            "  border: 1px dashed palette(midlight); border-radius: 8px;"
-            "  background: palette(alternate-base); color: palette(mid); padding: 0;"
-            "}"
-            "QPushButton:hover, QPushButton:focus { border-color: palette(highlight); }"
-        )
         self._cover_thumbnail.clicked.connect(self._on_browse_cover)
         cover_vlayout.addWidget(self._cover_thumbnail)
 
@@ -513,7 +507,7 @@ class MetaEditorPage(QScrollArea):
         cover_vlayout.addWidget(self._cover_info)
 
         cover_actions = QHBoxLayout()
-        cover_actions.setSpacing(4)
+        cover_actions.setSpacing(2)
         browse_cover_btn = QPushButton("选择图片…")
         browse_cover_btn.setProperty("uiRole", "quiet")
         browse_cover_btn.clicked.connect(self._on_browse_cover)
@@ -525,13 +519,22 @@ class MetaEditorPage(QScrollArea):
         cover_actions.addWidget(clear_cover_btn)
         cover_actions.addStretch()
         cover_vlayout.addLayout(cover_actions)
-        main_split.addWidget(cover_group, alignment=Qt.AlignmentFlag.AlignTop)
+        cover_vlayout.addStretch()
+        cover_column.setFixedWidth(picsize + 4)
+        main_split.addWidget(cover_column, 0, Qt.AlignmentFlag.AlignTop)
 
-        text_group = QFrame()
-        text_group.setProperty("uiRole", "panel")
-        text_layout = QVBoxLayout(text_group)
-        text_layout.setContentsMargins(16, 14, 16, 14)
-        text_layout.setSpacing(10)
+        divider = QFrame()
+        divider.setObjectName("metaDivider")
+        divider.setFixedWidth(1)
+        main_split.addWidget(divider)
+
+        # Tag column: flat section with two-column fields.
+        form_column = QWidget()
+        form_column.setObjectName("metaFormColumn")
+        form_layout = QVBoxLayout(form_column)
+        form_layout.setContentsMargins(0, 2, 0, 2)
+        form_layout.setSpacing(18)
+
         form_heading = QHBoxLayout()
         text_title = QLabel("基本信息")
         text_title.setProperty("uiRole", "sectionTitle")
@@ -541,25 +544,40 @@ class MetaEditorPage(QScrollArea):
         self._save_btn.setProperty("uiRole", "primary")
         self._save_btn.clicked.connect(self._on_save)
         form_heading.addWidget(self._save_btn)
-        text_layout.addLayout(form_heading)
-        text_form = QFormLayout()
-        text_form.setHorizontalSpacing(16)
-        text_form.setVerticalSpacing(6)
-        text_form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
-        text_layout.addLayout(text_form)
+        form_layout.addLayout(form_heading)
+
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(14)
+        grid.setVerticalSpacing(13)
+        grid.setColumnStretch(1, 1)
+        grid.setColumnStretch(3, 1)
 
         self._filename_input = QLineEdit()
         self._filename_input.setPlaceholderText("重命名音频文件（不含扩展名）")
-        text_form.addRow("文件名:", self._filename_input)
+        grid.addWidget(self._field_label("文件名"), 0, 0)
+        grid.addWidget(self._filename_input, 0, 1, 1, 3)
 
         self._inputs: dict[str, QLineEdit] = {}
-        for key, label, placeholder in _TEXT_FIELDS:
-            inp = QLineEdit()
-            inp.setPlaceholderText(placeholder)
-            text_form.addRow(f"{label}:", inp)
-            self._inputs[key] = inp
+        for key, _label, placeholder in _TEXT_FIELDS:
+            field = QLineEdit()
+            field.setPlaceholderText(placeholder)
+            self._inputs[key] = field
 
-        main_split.addWidget(text_group, 1)
+        pairs = (("title", "artist"), ("album", "albumartist"),
+                 ("lyricist", "composer"), ("year", "genre"))
+        labels = {key: label for key, label, _hint in _TEXT_FIELDS}
+        for row, (left, right) in enumerate(pairs, start=1):
+            grid.addWidget(self._field_label(labels[left]), row, 0)
+            grid.addWidget(self._inputs[left], row, 1)
+            grid.addWidget(self._field_label(labels[right]), row, 2)
+            grid.addWidget(self._inputs[right], row, 3)
+        note_row = len(pairs) + 1
+        grid.addWidget(self._field_label(labels["comment"]), note_row, 0)
+        grid.addWidget(self._inputs["comment"], note_row, 1, 1, 3)
+        form_layout.addLayout(grid)
+        form_layout.addStretch()
+
+        main_split.addWidget(form_column, 1)
         editor_layout.addLayout(main_split)
 
         layout.addWidget(self._editor)
@@ -569,6 +587,20 @@ class MetaEditorPage(QScrollArea):
         self._mw.audio_manager.current_source_changed.connect(self._on_source_changed)
         self._mw.audio_manager.file_metadata_changed.connect(self._invalidate_metadata)
         self._refresh()
+
+    def _field_label(self, text: str) -> QLabel:
+        label = QLabel(text)
+        label.setProperty("uiRole", "pageSubtitle")
+        label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        label.setMinimumWidth(64)
+        return label
+
+    def _labelled_row(self, text: str, widget: QWidget) -> QHBoxLayout:
+        row = QHBoxLayout()
+        row.setSpacing(14)
+        row.addWidget(self._field_label(text))
+        row.addWidget(widget, 1)
+        return row
 
     def showEvent(self, event) -> None:
         """Refresh form when the page becomes visible."""
@@ -847,21 +879,40 @@ class MetaEditorPage(QScrollArea):
             image = read_cover_image(data)
             pixmap = QPixmap.fromImage(image) if image is not None else QPixmap()
             if not pixmap.isNull():
+                side = max(64, self._cover_thumbnail.width() - 12)
                 mode = (
                     Qt.AspectRatioMode.IgnoreAspectRatio
                     if pixmap.width() == pixmap.height()
                     else Qt.AspectRatioMode.KeepAspectRatio
                 )
                 pixmap = pixmap.scaled(
-                    140, 140,
+                    side, side,
                     mode,
                     Qt.TransformationMode.SmoothTransformation,
                 )
                 self._cover_thumbnail.setIcon(QIcon(pixmap))
+                self._cover_thumbnail.setIconSize(pixmap.size())
                 self._cover_thumbnail.setText("")
                 return
         self._cover_thumbnail.setIcon(QIcon())
         self._cover_thumbnail.setText("无封面")
+
+    def _resize_cover(self) -> None:
+        """Scale the artwork with the available page height."""
+        if not hasattr(self, "_cover_thumbnail"):
+            return
+        available = self.viewport().height() - 260
+        side = max(220, min(380, available))
+        if self._cover_thumbnail.width() != side:
+            self._cover_thumbnail.setFixedSize(side, side)
+            self._cover_info.setMaximumWidth(side)
+            self._cover_column.setFixedWidth(side + 4)
+            if getattr(self, "_cover_data", None):
+                self._set_cover_button_icon(self._cover_data)
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._resize_cover()
 
     def _show_cover_from_data(self, data: bytes) -> None:
         """Display cover art from raw image bytes."""

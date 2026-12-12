@@ -637,6 +637,20 @@ def apply_theme(prefs: dict) -> None:
 
     /* ── Scroll area / editor ──────────────────────── */
     #metaEditorSurface {{ background: transparent; border: none; }}
+    #metaFormColumn {{ background: transparent; border: none; }}
+    #metaCoverColumn, #metaCoverColumn QLabel {{ background: transparent; border: none; }}
+    #metaDivider {{ background: {_rgba(fg, 0.12)}; border: none; border-radius: 0; }}
+    #metaCoverWell {{
+        background: {hover}; border: 1px solid {border};
+        border-radius: 16px; color: {muted}; padding: 0;
+    }}
+    #metaCoverWell:hover, #metaCoverWell:focus {{ border-color: {border_strong}; }}
+    #metaEditorSurface QLineEdit {{
+        background: {surface}; border: 1px solid transparent;
+        border-radius: 10px; padding: 8px 13px;
+    }}
+    #metaEditorSurface QLineEdit:hover {{ border-color: {border}; }}
+    #metaEditorSurface QLineEdit:focus {{ border-color: {accent}; }}
     QScrollArea {{ border: none; background: transparent; }}
     QScrollArea > QWidget > QWidget {{ background: transparent; }}
     #editorArea {{
