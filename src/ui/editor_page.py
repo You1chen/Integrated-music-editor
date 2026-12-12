@@ -12,6 +12,7 @@ from PyQt6.QtWidgets import (
     QFormLayout,
     QGroupBox,
     QHBoxLayout,
+    QLabel,
     QLineEdit,
     QMessageBox,
     QPlainTextEdit,
@@ -35,10 +36,21 @@ class EditorPage(QWidget):
         self._mw = main_window
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(16, 12, 16, 12)
-        layout.setSpacing(8)
+        layout.setContentsMargins(24, 16, 24, 16)
+        layout.setSpacing(9)
+
+        title_row = QHBoxLayout()
+        title = QLabel("歌词文本")
+        title.setProperty("uiRole", "pageTitle")
+        title_row.addWidget(title)
+        title_row.addStretch()
+        layout.addLayout(title_row)
+        subtitle = QLabel("直接编辑时间标签、原文和译文。离开输入框后同步到歌词制作页。")
+        subtitle.setProperty("uiRole", "pageSubtitle")
+        layout.addWidget(subtitle)
 
         meta_group = QGroupBox("元信息")
+        meta_group.setProperty("uiRole", "panel")
         meta_group.setCheckable(True)
         meta_group.setChecked(True)
         meta_layout = QFormLayout(meta_group)
@@ -69,7 +81,9 @@ class EditorPage(QWidget):
         layout.addWidget(meta_group)
 
         toolbar = QHBoxLayout()
+        toolbar.setObjectName("editorToolbar")
         toolbar.setSpacing(6)
+        toolbar.insertStretch(0, 1)
 
         btn_upload = QPushButton("加载文本")
         btn_upload.clicked.connect(self._on_upload_text)
@@ -83,7 +97,9 @@ class EditorPage(QWidget):
         btn_download.clicked.connect(self._on_download)
         toolbar.addWidget(btn_download)
 
-        toolbar.addStretch()
+        btn_upload.setProperty("uiRole", "quiet")
+        btn_copy.setProperty("uiRole", "quiet")
+        btn_download.setProperty("uiRole", "primary")
         layout.addLayout(toolbar)
 
         self.text_edit = QPlainTextEdit()

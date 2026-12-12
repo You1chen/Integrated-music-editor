@@ -25,13 +25,14 @@ class FooterBar(QWidget):
         super().__init__(main_window)
         self.setObjectName("footerBar")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        self.setFixedHeight(100)
+        self.setProperty("uiRole", "toolbar")
+        self.setFixedHeight(96)
         self.setAcceptDrops(True)
 
         self._main_window = main_window
 
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(8, 6, 8, 6)
+        layout.setContentsMargins(18, 5, 18, 5)
         layout.setSpacing(6)
 
         self.audio_controls: "AudioControls | None" = None

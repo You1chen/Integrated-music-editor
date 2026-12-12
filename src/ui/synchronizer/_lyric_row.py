@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from PyQt6.QtCore import Qt, pyqtSignal
-from PyQt6.QtGui import QColor, QFont, QKeyEvent, QTextCharFormat, QTextCursor
+from PyQt6.QtGui import QColor, QFont, QTextCharFormat, QTextCursor
 from PyQt6.QtWidgets import (
     QFrame,
     QHBoxLayout,
@@ -11,12 +11,44 @@ from PyQt6.QtWidgets import (
     QLineEdit,
     QPushButton,
     QStackedWidget,
+    QSizePolicy,
     QTextEdit,
     QWidget,
 )
 
 from ...core.lrc_parser import Fixed, LyricLine, convert_time_to_tag, format_text
-from ._helpers import _contrast_for_theme, _rgba
+from ..content_stack import _blend, get_theme_colors
+from ._helpers import _rgba
+
+
+class _RowFrame(QFrame):
+    """Shared columns and continuous selection treatment for a lyric pair."""
+
+    def _columns(self, gutter: QWidget, top: int, bottom: int) -> QHBoxLayout:
+        self.setFrameShape(QFrame.Shape.NoFrame)
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(8, top, 12, bottom)
+        layout.setSpacing(10)
+        gutter.setFixedWidth(105)
+        layout.addWidget(gutter)
+        return layout
+
+    def _row_style(self, theme: str, selected: bool, multi: bool, current: bool,
+                   *, separator: bool = False) -> tuple[str, str, str]:
+        bg, fg, _, dark = get_theme_colors()
+        # Keep the accent saturated enough to read as an edge marker; blending it
+        # almost into the ink washed it out on light surfaces.
+        accent = _blend(theme, fg, 0.30 if not dark else 0.22)
+        muted = _blend(fg, bg, 0.62)
+        tint = 0.13 if selected else 0.09 if multi else 0.06 if current else 0
+        fill = _rgba(accent, tint * (1.4 if dark else 1)) if tint else 'transparent'
+        edge = accent if selected or multi else 'transparent'
+        rule = _rgba(fg, 0.09) if separator else 'transparent'
+        self.setStyleSheet(
+            f"{type(self).__name__} {{ background: {fill}; border: none;"
+            f" border-left: 3px solid {edge}; border-bottom: 1px solid {rule}; }}"
+        )
+        return fg, muted, accent
 
 
 class _TimeButton(QPushButton):
@@ -29,7 +61,7 @@ class _TimeButton(QPushButton):
         event.accept()
 
 
-class _LyricRow(QFrame):
+class _LyricRow(_RowFrame):
     """One row in the synchronizer: timestamp button + text display."""
 
     seek_requested = pyqtSignal(float)
@@ -71,26 +103,24 @@ class _LyricRow(QFrame):
         self._multi_selected = False
         self._at_current = False
 
-        self.setFixedHeight(36)
-        self.setFrameShape(QFrame.Shape.NoFrame)
-
-        layout = QHBoxLayout(self)
-        layout.setContentsMargins(4, 2, 8, 2)
-        layout.setSpacing(6)
-
+        self._style_key = None
+        self.setMinimumHeight(42)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
         self._time_btn = _TimeButton()
-        self._time_btn.setFixedWidth(105)
+        layout = self._columns(self._time_btn, 3, 2)
+        self._time_btn.setFixedHeight(26)
         self._time_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._time_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self._time_btn.setToolTip("单击跳转 · 双击或 Ctrl+单击编辑时间戳")
         self._time_btn.clicked.connect(self._on_time_clicked)
         self._time_btn.double_clicked.connect(self._on_time_double_clicked)
-        layout.addWidget(self._time_btn)
 
         self._display_stack = QStackedWidget()
+        self._display_stack.setStyleSheet("QStackedWidget { background: transparent; border: none; }")
 
         text = format_text(line.text, space_start, space_end)
         self._text_label = QLabel(text)
+        self._text_label.setIndent(2)  # Match QLineEdit's internal horizontal text margin.
         self._text_label.setTextFormat(Qt.TextFormat.PlainText)
         self._text_label.setTextInteractionFlags(Qt.TextInteractionFlag.NoTextInteraction)
         self._display_stack.addWidget(self._text_label)
@@ -146,6 +176,7 @@ class _LyricRow(QFrame):
         theme_color: str,
         is_dark: bool,
         multi_selected: bool = False,
+        paired: bool = False,
     ) -> None:
         """Update all display state at once (skips text if user is editing)."""
         self._line = line
@@ -165,7 +196,8 @@ class _LyricRow(QFrame):
             self._time_btn.setText("[--:--.---]")
 
         if self._display_stack.currentIndex() == 0:
-            text = format_text(line.text, space_start, space_end)
+            # Keep LRC tag spacing out of the bilingual text column.
+            text = format_text(line.text, 0 if paired else space_start, space_end)
             self._text_label.setText(text)
 
         self._restyle()
@@ -387,79 +419,36 @@ class _LyricRow(QFrame):
         self.edit_requested.emit(self._index)
 
     def _restyle(self) -> None:
-        """Apply QSS styling based on current state."""
-        theme = self._theme_color
-        bg = "transparent"
-        border = "none"
-        fg = "#eeeeee" if self._is_dark else "#111111"
-
-        if self._selected and self._display_stack.currentIndex() == 0:
-            bg = f"{theme}"
-            border = f"1px solid {theme}"
-        elif self._multi_selected and self._display_stack.currentIndex() == 0:
-            bg = f"{theme}"
-            border = f"1px solid {theme}"
-        elif self._at_current and self._display_stack.currentIndex() == 0:
-            bg = f"{theme}"
-
-        self.setStyleSheet(
-            f"_LyricRow {{ background-color: {bg}; border: {border}; border-radius: 4px; }}"
+        timed = self._line.time is not None
+        key = (self._theme_color, self._is_dark, self._selected, self._multi_selected,
+               self._at_current, timed)
+        if key == self._style_key:
+            return
+        self._style_key = key
+        fg, muted, accent = self._row_style(
+            self._theme_color, self._selected, self._multi_selected, self._at_current
         )
-
-        contrast = _contrast_for_theme(theme)
-        if self._line.time is not None:
-            btn_bg = f"{theme}" if not self._selected else "transparent"
-            btn_text = contrast
-            btn_style = (
-                f"QPushButton {{"
-                f"  background-color: {btn_bg};"
-                f"  color: {btn_text};"
-                f"  border: 1px solid {theme};"
-                f"  border-radius: 4px;"
-                f"  font-family: monospace;"
-                f"  font-size: 12px;"
-                f"  padding: 2px 4px;"
-                f"}}"
-                f"QPushButton:hover {{"
-                f"  background-color: {theme};"
-                f"  color: {contrast};"
-                f"  border-color: {theme};"
-                f"}}"
-            )
-        else:
-            btn_style = (
-                f"QPushButton {{"
-                f"  background-color: transparent;"
-                f"  color: {_rgba(fg, 0.27)};"
-                f"  border: 1px dashed {_rgba(fg, 0.13)};"
-                f"  border-radius: 4px;"
-                f"  font-family: monospace;"
-                f"  font-size: 12px;"
-                f"  padding: 2px 4px;"
-                f"}}"
-                f"QPushButton:hover {{"
-                f"  border-color: {theme};"
-                f"  color: {theme};"
-                f"}}"
-            )
-        self._time_btn.setStyleSheet(btn_style)
-
+        stamp = _blend(self._theme_color, fg, 0.26) if timed else muted
+        fill = _rgba(accent, 0.16) if self._at_current else 'transparent'
+        weight = 600 if self._at_current else 400
+        self._time_btn.setStyleSheet(
+            f"QPushButton {{ color: {stamp}; background: {fill}; border: none;"
+            f" border-radius: 5px; padding: 0;"
+            f" font-family: Consolas, monospace; font-size: 13px; font-weight: {weight}; }}"
+            f"QPushButton:hover {{ color: {fg}; background: {_rgba(accent, 0.18)}; }}"
+            f"QPushButton:pressed {{ background: {_rgba(accent, 0.26)}; }}"
+        )
         self._text_label.setStyleSheet(
-            f"QLabel {{ color: {fg}; font-size: 14px; background: transparent; border: none; }}"
+            f"QLabel {{ color: {fg}; font-size: 15px; font-weight: {weight};"
+            " background: transparent; border: none; padding: 0; }"
         )
-
         self._edit_input.setStyleSheet(
-            f"QLineEdit {{"
-            f"  color: {fg}; font-size: 14px; background: transparent;"
-            f"  border: 1px solid {theme}; border-radius: 3px; padding: 2px 6px;"
-            f"}}"
+            f"QLineEdit {{ color: {fg}; font-size: 15px; background: transparent;"
+            f" border: none; border-bottom: 2px solid {accent}; border-radius: 0; padding: 0; }}"
         )
-
         self._split_input.setStyleSheet(
-            f"QTextEdit {{"
-            f"  color: {fg}; font-size: 13px; background: transparent;"
-            f"  border: 1px solid {theme}; border-radius: 3px; padding: 2px 6px;"
-            f"}}"
+            f"QTextEdit {{ color: {fg}; font-size: 14px; background: transparent;"
+            f" border: 1px solid {accent}; border-radius: 4px; padding: 2px; }}"
         )
 
     def mousePressEvent(self, event) -> None:

@@ -15,7 +15,7 @@ from PyQt6.QtWidgets import (
     QDialogButtonBox,
     QFileDialog,
     QFormLayout,
-    QGroupBox,
+    QFrame,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -65,9 +65,10 @@ class CoverCropDialog(QDialog):
         self.setMinimumSize(520, 440)
         self.resize(600, 520)
 
-        self._image = QImage(image_path)
-        if self._image.isNull():
-            QMessageBox.warning(self, "错误", "无法加载图片文件")
+        from ..core.cover_art import read_cover_image
+        self._image = read_cover_image(image_path)
+        if self._image is None:
+            QMessageBox.warning(self, "封面图片", "无法读取图片，或图片文件超过 128 MB。")
             self.reject()
             return
 
@@ -125,8 +126,7 @@ class CoverCropDialog(QDialog):
 
     def _on_accept(self) -> None:
         """Crop the image according to the current selection and mode."""
-        import tempfile
-
+        was_cropped = False
         cropped = self._image
         crop = self._preview.get_image_crop_rect()
         if crop is not None:
@@ -140,7 +140,7 @@ class CoverCropDialog(QDialog):
                 else:
                     cropped = self._image.copy(x, y, w, h)
 
-                self._was_cropped = True
+                was_cropped = True
 
                 if self._crop_mode == CROP_CIRCLE:
                     s = cropped.width()
@@ -157,15 +157,13 @@ class CoverCropDialog(QDialog):
 
                     cropped = result
 
-        tmp = tempfile.NamedTemporaryFile(suffix=".png", delete=False)
-        tmp.close()
         try:
-            cropped.save(tmp.name, "PNG")
-            with open(tmp.name, "rb") as f:
-                self._result_data = f.read()
-            self._result_mime = "image/png"
-        finally:
-            os.unlink(tmp.name)
+            from ..core.cover_art import encode_cover_image
+            self._result_data, self._result_mime = encode_cover_image(cropped)
+        except (OSError, ValueError) as error:
+            QMessageBox.warning(self, "封面图片", str(error))
+            return
+        self._was_cropped = was_cropped
         self.accept()
 
     def get_result(self) -> tuple[bytes, str]:
@@ -440,22 +438,39 @@ class MetaEditorPage(QScrollArea):
         self.setWidget(container)
 
         layout = QVBoxLayout(container)
-        layout.setContentsMargins(24, 16, 24, 16)
-        layout.setSpacing(12)
+        layout.setContentsMargins(24, 20, 24, 20)
+        layout.setSpacing(14)
 
-        self._no_audio_label = QLabel(
-            "请先载入音频文件\n\n"
-            "在「歌单」页点击歌曲，或把音频文件直接拖到窗口底部，\n"
-            "即可在此编辑歌曲的元信息。"
-        )
-        self._no_audio_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self._no_audio_label.setWordWrap(True)
-        self._no_audio_label.setStyleSheet(
-            "font-size: 15px; color: palette(mid); padding: 40px;"
-        )
+        heading = QVBoxLayout()
+        heading.setSpacing(4)
+        title = QLabel("元信息")
+        title.setProperty("uiRole", "pageTitle")
+        heading.addWidget(title)
+        subtitle = QLabel("编辑当前音频的文件名、标签与封面。")
+        subtitle.setProperty("uiRole", "pageSubtitle")
+        heading.addWidget(subtitle)
+        layout.addLayout(heading)
+
+        self._no_audio_label = QFrame()
+        self._no_audio_label.setProperty("uiRole", "panel")
+        empty_layout = QVBoxLayout(self._no_audio_label)
+        empty_layout.setContentsMargins(18, 30, 18, 30)
+        empty_layout.setSpacing(6)
+        empty_title = QLabel("尚未载入音频")
+        empty_title.setProperty("uiRole", "sectionTitle")
+        empty_title.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        empty_layout.addWidget(empty_title)
+        empty_detail = QLabel("从媒体库打开一首歌曲，或把音频文件拖到窗口底部。")
+        empty_detail.setProperty("uiRole", "pageSubtitle")
+        empty_detail.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        empty_detail.setWordWrap(True)
+        empty_layout.addWidget(empty_detail)
         layout.addWidget(self._no_audio_label)
 
         self._editor = QWidget()
+        self._editor.setProperty("uiRole", "toolbar")
+        self._editor.setObjectName("metaEditorSurface")
+        self._editor.setObjectName("metaEditorSurface")
         editor_layout = QVBoxLayout(self._editor)
         editor_layout.setContentsMargins(0, 0, 0, 0)
         editor_layout.setSpacing(12)
@@ -463,12 +478,14 @@ class MetaEditorPage(QScrollArea):
         main_split = QHBoxLayout()
         main_split.setSpacing(12)
 
-        left_layout = QVBoxLayout()
-        left_layout.setSpacing(12)
-
-        cover_group = QGroupBox("封面图片")
+        cover_group = QFrame()
+        cover_group.setProperty("uiRole", "panel")
         cover_vlayout = QVBoxLayout(cover_group)
-        cover_vlayout.setSpacing(6)
+        cover_vlayout.setContentsMargins(14, 14, 14, 14)
+        cover_vlayout.setSpacing(8)
+        cover_title = QLabel("封面图片")
+        cover_title.setProperty("uiRole", "sectionTitle")
+        cover_vlayout.addWidget(cover_title)
 
         picsize = 180
 
@@ -477,54 +494,59 @@ class MetaEditorPage(QScrollArea):
         self._cover_thumbnail.setIconSize(self._cover_thumbnail.size())
         self._cover_thumbnail.setFlat(True)
         self._cover_thumbnail.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._cover_thumbnail.setAccessibleName("更换封面图片")
+        self._cover_thumbnail.setToolTip("点击更换封面图片")
         self._cover_thumbnail.setStyleSheet(
             "QPushButton {"
-            "  border: none; border-radius: 4px;"
-            "  background: transparent; font-size: 12px;"
+            "  border: 1px dashed palette(midlight); border-radius: 8px;"
+            "  background: palette(alternate-base); color: palette(mid); padding: 0;"
             "}"
-            "QPushButton:hover {"
-            "  border: 2px solid palette(highlight);"
-            "}"
+            "QPushButton:hover, QPushButton:focus { border-color: palette(highlight); }"
         )
         self._cover_thumbnail.clicked.connect(self._on_browse_cover)
         cover_vlayout.addWidget(self._cover_thumbnail)
 
         self._cover_info = QLabel("")
-        self._cover_info.setStyleSheet("font-size: 11px; color: gray;")
+        self._cover_info.setProperty("uiRole", "pageSubtitle")
         self._cover_info.setWordWrap(True)
         self._cover_info.setMaximumWidth(picsize)
         cover_vlayout.addWidget(self._cover_info)
 
-        browse_cover_btn = QPushButton("浏览...")
+        cover_actions = QHBoxLayout()
+        cover_actions.setSpacing(4)
+        browse_cover_btn = QPushButton("选择图片…")
+        browse_cover_btn.setProperty("uiRole", "quiet")
         browse_cover_btn.clicked.connect(self._on_browse_cover)
-        cover_vlayout.addWidget(browse_cover_btn)
+        cover_actions.addWidget(browse_cover_btn)
 
         clear_cover_btn = QPushButton("清除")
+        clear_cover_btn.setProperty("uiRole", "quiet")
         clear_cover_btn.clicked.connect(self._on_clear_cover)
-        cover_vlayout.addWidget(clear_cover_btn)
+        cover_actions.addWidget(clear_cover_btn)
+        cover_actions.addStretch()
+        cover_vlayout.addLayout(cover_actions)
+        main_split.addWidget(cover_group, alignment=Qt.AlignmentFlag.AlignTop)
 
-        left_layout.addWidget(cover_group)
-
-        save_container = QWidget()
-        save_vlayout = QVBoxLayout(save_container)
-        save_vlayout.setContentsMargins(0, 0, 0, 0)
+        text_group = QFrame()
+        text_group.setProperty("uiRole", "panel")
+        text_layout = QVBoxLayout(text_group)
+        text_layout.setContentsMargins(16, 14, 16, 14)
+        text_layout.setSpacing(10)
+        form_heading = QHBoxLayout()
+        text_title = QLabel("基本信息")
+        text_title.setProperty("uiRole", "sectionTitle")
+        form_heading.addWidget(text_title)
+        form_heading.addStretch()
         self._save_btn = QPushButton("保存到音频文件")
-        self._save_btn.setStyleSheet(
-            "font-size: 15px; font-weight: bold; padding: 8px 24px;"
-        )
+        self._save_btn.setProperty("uiRole", "primary")
         self._save_btn.clicked.connect(self._on_save)
-        save_vlayout.addWidget(self._save_btn)
-        left_layout.addWidget(save_container)
-
-        left_layout.addStretch()
-        main_split.addLayout(left_layout)
-
-        right_layout = QVBoxLayout()
-        right_layout.setSpacing(12)
-
-        text_group = QGroupBox("基本信息")
-        text_form = QFormLayout(text_group)
-        text_form.setSpacing(6)
+        form_heading.addWidget(self._save_btn)
+        text_layout.addLayout(form_heading)
+        text_form = QFormLayout()
+        text_form.setHorizontalSpacing(16)
+        text_form.setVerticalSpacing(6)
+        text_form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
+        text_layout.addLayout(text_form)
 
         self._filename_input = QLineEdit()
         self._filename_input.setPlaceholderText("重命名音频文件（不含扩展名）")
@@ -537,14 +559,11 @@ class MetaEditorPage(QScrollArea):
             text_form.addRow(f"{label}:", inp)
             self._inputs[key] = inp
 
-        right_layout.addWidget(text_group)
-        right_layout.addStretch()
-        main_split.addLayout(right_layout, stretch=1)
-
+        main_split.addWidget(text_group, 1)
         editor_layout.addLayout(main_split)
-        editor_layout.addStretch()
 
         layout.addWidget(self._editor)
+        layout.addStretch()
 
         self._last_audio_path: str = ""
         self._mw.audio_manager.current_source_changed.connect(self._on_source_changed)
@@ -687,7 +706,14 @@ class MetaEditorPage(QScrollArea):
             self._clear_form()
 
     def _save_to_audio(self, path: str) -> bool:
-        """Write metadata back to *path* using mutagen."""
+        """Write metadata back to *path* while preserving the original on failure."""
+        from ..core.cover_art import MAX_EMBEDDED_BYTES
+
+        if self._cover_data and len(self._cover_data) > MAX_EMBEDDED_BYTES:
+            raise ValueError("封面超过 8 MB，已取消写入以免音频文件异常膨胀")
+        import tempfile
+        import shutil
+
         audio = mutagen.File(path)
         if audio is None:
             QMessageBox.warning(self, "错误", "不支持的音频格式，无法写入元信息")
@@ -740,8 +766,7 @@ class MetaEditorPage(QScrollArea):
                     )
                 )
 
-            audio.save()
-            return True
+            return self._save_audio_atomically(audio, path)
 
         if hasattr(tags, "get"):
             _set_vc_text(tags, "title", self._inputs["title"].text())
@@ -765,11 +790,45 @@ class MetaEditorPage(QScrollArea):
                     pic.data = self._cover_data
                     audio.add_picture(pic)
 
-            audio.save()
-            return True
+            return self._save_audio_atomically(audio, path)
 
         QMessageBox.warning(self, "错误", "不支持的音频格式，无法写入元信息")
         return False
+
+    @staticmethod
+    def _save_audio_atomically(audio, path: str) -> bool:
+        """Write through a same-volume temporary file and replace on success."""
+        import tempfile
+        import shutil
+        from pathlib import Path
+
+        source = Path(path)
+        fd, temporary = tempfile.mkstemp(prefix=f".{source.stem}-", suffix=source.suffix, dir=source.parent)
+        os.close(fd)
+        try:
+            shutil.copy2(path, temporary)
+            staged = mutagen.File(temporary)
+            if staged is None:
+                raise OSError("无法打开临时音频文件")
+            staged.tags = audio.tags
+            if hasattr(audio, "pictures") and hasattr(staged, "clear_pictures"):
+                staged.clear_pictures()
+                for picture in audio.pictures:
+                    staged.add_picture(picture)
+            staged.save()
+            try:
+                os.replace(temporary, path)
+            except PermissionError:
+                # Windows may deny renaming a file currently held open by QMediaPlayer.
+                # Mutagen's format-specific writer can update ID3/Vorbis tags in place.
+                audio.save()
+            return True
+        finally:
+            try:
+                if os.path.exists(temporary):
+                    os.remove(temporary)
+            except OSError:
+                pass
 
     def _clear_form(self) -> None:
         """Reset all inputs to empty."""
@@ -784,8 +843,10 @@ class MetaEditorPage(QScrollArea):
     def _set_cover_button_icon(self, data: bytes | None) -> None:
         """Update the cover thumbnail button with the given image data."""
         if data:
-            pixmap = QPixmap()
-            if pixmap.loadFromData(data):
+            from ..core.cover_art import read_cover_image
+            image = read_cover_image(data)
+            pixmap = QPixmap.fromImage(image) if image is not None else QPixmap()
+            if not pixmap.isNull():
                 mode = (
                     Qt.AspectRatioMode.IgnoreAspectRatio
                     if pixmap.width() == pixmap.height()
@@ -883,8 +944,8 @@ class MetaEditorPage(QScrollArea):
         try:
             if not self._save_to_audio(path):
                 return
-        except Exception:
-            self._mw.toast_overlay.show_toast("warning", "元信息保存失败")
+        except Exception as error:
+            self._mw.toast_overlay.show_toast("warning", f"元信息保存失败：{error}")
             return
 
         self._mw.audio_manager.notify_file_metadata_changed(path)

@@ -14,14 +14,13 @@ from PyQt6.QtWidgets import (
     QDoubleSpinBox,
     QFileDialog,
     QFormLayout,
-    QGroupBox,
+    QFrame,
     QHBoxLayout,
     QLabel,
+    QLayout,
     QLineEdit,
     QPushButton,
     QScrollArea,
-    QSlider,
-    QSizePolicy,
     QSpinBox,
     QVBoxLayout,
     QWidget,
@@ -48,40 +47,58 @@ if TYPE_CHECKING:
     from .main_window import MainWindow
 
 
-class _CollapsibleGroup(QWidget):
-    """A group box whose content can be toggled by clicking the header."""
+class _CollapsibleGroup(QFrame):
+    """A settings panel whose content can be toggled by clicking the header."""
 
-    def __init__(self, title: str, expanded: bool = True, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
+    def __init__(self, title: str, expanded: bool = True, *, nested: bool = False) -> None:
+        super().__init__()
         self._expanded = expanded
         self._title = title
+        self._nested = nested
+        self.setProperty("uiRole", "toolbar" if nested else "panel")
 
         self._layout = QVBoxLayout(self)
-        self._layout.setContentsMargins(0, 0, 0, 0)
+        self._layout.setContentsMargins(1, 1, 1, 1)
         self._layout.setSpacing(0)
 
-        self._header_btn = QPushButton(self._arrow() + " " + title)
-        self._header_btn.setObjectName("collapsibleHeader")
+        self._header_btn = QPushButton(self._arrow() + "  " + title)
+        self._header_btn.setProperty("uiRole", "quiet")
+        self._header_btn.setStyleSheet(
+            "QPushButton {text-align: left; padding: 9px 14px; font-weight: 600;}"
+        )
         self._header_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._header_btn.clicked.connect(self._toggle)
         self._layout.addWidget(self._header_btn)
 
         self._content = QWidget(self)
-        self._content.setStyleSheet("QWidget { background: transparent; border: none; }")
+        self._content.setProperty("uiRole", "toolbar")
         self._content.setVisible(expanded)
         self._layout.addWidget(self._content)
 
     def _arrow(self) -> str:
-        return "▼" if self._expanded else "▶"
+        return "⌄" if self._expanded else "›"
 
     def _toggle(self) -> None:
         self._expanded = not self._expanded
-        self._header_btn.setText(self._arrow() + " " + self._title)
+        self._header_btn.setText(self._arrow() + "  " + self._title)
         self._content.setVisible(self._expanded)
 
     def set_content_layout(self, child_layout: QHBoxLayout | QFormLayout | QVBoxLayout) -> None:
         """Set the layout for the collapsible content area."""
+        inset = 10 if self._nested else 15
+        child_layout.setContentsMargins(inset, 3, inset, 9)
+        if isinstance(child_layout, QFormLayout):
+            child_layout.setHorizontalSpacing(16)
+            child_layout.setVerticalSpacing(6)
+            child_layout.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
+            child_layout.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
         self._content.setLayout(child_layout)
+
+
+def _section_title(text: str) -> QLabel:
+    label = QLabel(text)
+    label.setProperty("uiRole", "sectionTitle")
+    return label
 
 
 class _NoWheelFilter(QObject):
@@ -107,23 +124,23 @@ class PreferencesPage(QScrollArea):
         self.setWidget(container)
 
         layout = QVBoxLayout(container)
-        layout.setContentsMargins(24, 16, 24, 16)
+        layout.setContentsMargins(24, 20, 24, 20)
         layout.setSpacing(8)
 
-        prefs = main_window.config.get_preferences()
+        heading = QVBoxLayout()
+        heading.setSpacing(4)
+        title = QLabel("设置")
+        title.setProperty("uiRole", "pageTitle")
+        heading.addWidget(title)
+        subtitle = QLabel("自定义工作台外观、文件记忆、打轴与快捷键。")
+        subtitle.setProperty("uiRole", "pageSubtitle")
+        subtitle.setWordWrap(True)
+        heading.addWidget(subtitle)
+        layout.addLayout(heading)
+        layout.addSpacing(6)
+        layout.addWidget(_section_title("外观与显示"))
 
-        about = _CollapsibleGroup("关于")
-        about_layout = QFormLayout()
-        about_layout.addRow("版本：", QLabel("6.0.0 (Python)"))
-        gh_link = QLabel(
-            '<a href="https://github.com/You1chen/Integrated-music-editor">'
-            "GitHub</a>"
-        )
-        gh_link.setTextInteractionFlags(Qt.TextInteractionFlag.LinksAccessibleByMouse)
-        gh_link.setOpenExternalLinks(True)
-        about_layout.addRow("项目地址：", gh_link)
-        about.set_content_layout(about_layout)
-        layout.addWidget(about)
+        prefs = main_window.config.get_preferences()
 
         theme = _CollapsibleGroup("主题模式")
         theme_layout = QFormLayout()
@@ -208,6 +225,9 @@ class PreferencesPage(QScrollArea):
         display.set_content_layout(display_layout)
         layout.addWidget(display)
 
+        layout.addSpacing(6)
+        layout.addWidget(_section_title("工作流程"))
+
         file_memory = _CollapsibleGroup("文件与路径记忆", expanded=False)
         file_memory_layout = QFormLayout()
 
@@ -238,7 +258,8 @@ class PreferencesPage(QScrollArea):
         self._browse_dir_input.textChanged.connect(self._on_file_memory_changed)
         browse_layout.addWidget(self._browse_dir_input)
 
-        browse_btn = QPushButton("浏览...")
+        browse_btn = QPushButton("浏览…")
+        browse_btn.setProperty("uiRole", "quiet")
         browse_btn.clicked.connect(self._on_browse_dir)
         browse_layout.addWidget(browse_btn)
 
@@ -252,7 +273,8 @@ class PreferencesPage(QScrollArea):
         self._cover_browse_dir_input.textChanged.connect(self._on_file_memory_changed)
         cover_browse_layout.addWidget(self._cover_browse_dir_input)
 
-        cover_browse_btn = QPushButton("浏览...")
+        cover_browse_btn = QPushButton("浏览…")
+        cover_browse_btn.setProperty("uiRole", "quiet")
         cover_browse_btn.clicked.connect(self._on_cover_browse_dir)
         cover_browse_layout.addWidget(cover_browse_btn)
 
@@ -357,6 +379,22 @@ class PreferencesPage(QScrollArea):
         shortcuts_group = self._create_shortcuts_section()
         layout.addWidget(shortcuts_group)
 
+        layout.addSpacing(6)
+        layout.addWidget(_section_title("应用信息"))
+
+        about = _CollapsibleGroup("关于")
+        about_layout = QFormLayout()
+        about_layout.addRow("版本：", QLabel("6.0.0 (Python)"))
+        gh_link = QLabel(
+            '<a href="https://github.com/You1chen/Integrated-music-editor">'
+            "GitHub</a>"
+        )
+        gh_link.setTextInteractionFlags(Qt.TextInteractionFlag.LinksAccessibleByMouse)
+        gh_link.setOpenExternalLinks(True)
+        about_layout.addRow("项目地址：", gh_link)
+        about.set_content_layout(about_layout)
+        layout.addWidget(about)
+
         layout.addStretch()
 
         self._no_wheel_filter = _NoWheelFilter(self)
@@ -396,7 +434,7 @@ class PreferencesPage(QScrollArea):
         top_layout.addWidget(self._shortcut_search, stretch=1)
 
         reset_all_btn = QPushButton("↺ 重置全部")
-        reset_all_btn.setObjectName("collapsibleHeader")
+        reset_all_btn.setProperty("uiRole", "quiet")
         reset_all_btn.clicked.connect(self._on_reset_all_shortcuts)
         top_layout.addWidget(reset_all_btn)
 
@@ -406,14 +444,8 @@ class PreferencesPage(QScrollArea):
         self._shortcut_subgroups: list[_CollapsibleGroup] = []
         user_bindings = self._mw.keybinding_manager.bindings
 
-        btn_style = (
-            "font-size: 12px; padding: 3px 8px;"
-            "border: 1px solid #555; border-radius: 4px;"
-            "background: transparent;"
-        )
-
         for group_name, actions in ACTION_GROUPS:
-            sub = _CollapsibleGroup(group_name, expanded=True)
+            sub = _CollapsibleGroup(group_name, nested=True)
             sub_layout = QVBoxLayout()
             sub_layout.setSpacing(1)
 
@@ -424,27 +456,25 @@ class PreferencesPage(QScrollArea):
 
                 row = QHBoxLayout()
                 row.setContentsMargins(4, 1, 4, 1)
-                row.setSpacing(6)
+                row.setSpacing(8)
 
                 action_lbl = QLabel(label_text)
-                action_lbl.setFixedWidth(80)
-                action_lbl.setStyleSheet("font-size: 13px;")
-                row.addWidget(action_lbl)
+                action_lbl.setWordWrap(True)
+                row.addWidget(action_lbl, 1)
 
                 keys_lbl = QLabel(keys_text)
-                keys_lbl.setFixedWidth(140)
+                keys_lbl.setMinimumWidth(140)
+                keys_lbl.setWordWrap(True)
                 keys_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
                 keys_lbl.setStyleSheet(
-                    "font-family: 'Consolas', monospace; font-size: 12px;"
-                    "color: #aaa; background: #333; border-radius: 3px;"
-                    "padding: 2px 6px;"
+                    "font-family: 'Consolas'; font-size: 12px; color: palette(mid);"
+                    "background: palette(alternate-base); border-radius: 4px; padding: 3px 8px;"
                 )
-                row.addWidget(keys_lbl)
+                row.addWidget(keys_lbl, 1)
                 self._shortcut_labels[action.value] = keys_lbl
 
                 edit_btn = QPushButton("编辑")
-                edit_btn.setFixedWidth(72)
-                edit_btn.setStyleSheet(btn_style)
+                edit_btn.setProperty("uiRole", "quiet")
                 edit_btn.setCursor(Qt.CursorShape.PointingHandCursor)
                 edit_btn.clicked.connect(
                     lambda checked, a=action: self._on_edit_shortcut(a)
@@ -452,8 +482,7 @@ class PreferencesPage(QScrollArea):
                 row.addWidget(edit_btn)
 
                 reset_btn = QPushButton("重置")
-                reset_btn.setFixedWidth(72)
-                reset_btn.setStyleSheet(btn_style)
+                reset_btn.setProperty("uiRole", "quiet")
                 reset_btn.setCursor(Qt.CursorShape.PointingHandCursor)
                 reset_btn.clicked.connect(
                     lambda checked, a=action: self._on_reset_shortcut(a)
@@ -836,15 +865,15 @@ class _KeyCaptureDialog(QDialog):
 
         instr = QLabel("请按下新的快捷键组合…")
         instr.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        instr.setStyleSheet("font-size: 14px; color: #aaa;")
+        instr.setProperty("uiRole", "sectionTitle")
         layout.addWidget(instr)
 
         self._capture_label = QLabel("等待按键…")
         self._capture_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._capture_label.setStyleSheet(
-            "font-family: 'Consolas', monospace; font-size: 18px;"
-            "color: #fff; background: #333; border-radius: 6px;"
-            "padding: 16px; min-height: 48px;"
+            "font-family: 'Consolas'; font-size: 18px;"
+            "color: palette(text); background: palette(base); border-radius: 6px;"
+            "border: 1px solid palette(midlight); padding: 12px; min-height: 40px;"
         )
         layout.addWidget(self._capture_label)
 
@@ -852,7 +881,7 @@ class _KeyCaptureDialog(QDialog):
         current = user_bindings.get(action, [])
         current_text = " / ".join(keybinding_to_string(b) for b in current) if current else "(未设置)"
         current_lbl = QLabel(f"当前: {current_text}")
-        current_lbl.setStyleSheet("font-size: 12px; color: #888;")
+        current_lbl.setProperty("uiRole", "pageSubtitle")
         current_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
         layout.addWidget(current_lbl)
 
@@ -860,16 +889,19 @@ class _KeyCaptureDialog(QDialog):
         btn_layout.setSpacing(8)
 
         clear_btn = QPushButton("清除")
+        clear_btn.setProperty("uiRole", "quiet")
         clear_btn.clicked.connect(self._on_clear)
         btn_layout.addWidget(clear_btn)
 
         btn_layout.addStretch()
 
         cancel_btn = QPushButton("取消")
+        cancel_btn.setProperty("uiRole", "quiet")
         cancel_btn.clicked.connect(self.reject)
         btn_layout.addWidget(cancel_btn)
 
         ok_btn = QPushButton("确认")
+        ok_btn.setProperty("uiRole", "primary")
         ok_btn.setDefault(True)
         ok_btn.clicked.connect(self._on_confirm)
         btn_layout.addWidget(ok_btn)

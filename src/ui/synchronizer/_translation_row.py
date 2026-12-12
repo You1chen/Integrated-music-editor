@@ -4,18 +4,18 @@ from __future__ import annotations
 
 from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtWidgets import (
-    QFrame,
-    QHBoxLayout,
     QLabel,
     QLineEdit,
+    QSizePolicy,
     QWidget,
 )
 
 from ...core.lrc_parser import LyricLine
 from ._helpers import _rgba
+from ._lyric_row import _RowFrame
 
 
-class _TranslationRow(QFrame):
+class _TranslationRow(_RowFrame):
     """A translation editing row below a lyric row."""
 
     translation_changed = pyqtSignal(int, str)
@@ -35,23 +35,18 @@ class _TranslationRow(QFrame):
         self._line = line
         self._theme_color = theme_color
         self._is_dark = is_dark
-        self._multi_selected = False
-
-        self.setFixedHeight(34)
-        self.setFrameShape(QFrame.Shape.NoFrame)
-
-        layout = QHBoxLayout(self)
-        layout.setContentsMargins(4, 0, 8, 0)
-        layout.setSpacing(6)
-
+        self._style_key = None
+        self.setMinimumHeight(36)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
         self._empty_placeholder = QLabel()
-        self._empty_placeholder.setFixedWidth(105)
-        layout.addWidget(self._empty_placeholder)
+        layout = self._columns(self._empty_placeholder, 0, 6)
 
         self._pending_edit = False
         self._trans_edit = QLineEdit()
+        self._trans_edit.setAccessibleName("译文")
         self._trans_edit.setPlaceholderText("输入翻译…")
         self._trans_edit.setText(line.translation)
+        self._trans_edit.setCursorPosition(0)
         self._trans_edit.textEdited.connect(self._on_text_changed)
         self._trans_edit.editingFinished.connect(self._on_editing_finished)
         layout.addWidget(self._trans_edit, stretch=1)
@@ -71,16 +66,16 @@ class _TranslationRow(QFrame):
 
     def update_state(
         self, line: LyricLine, theme_color: str, is_dark: bool,
-        multi_selected: bool = False,
+        multi_selected: bool = False, selected: bool = False, at_current: bool = False,
     ) -> None:
         """Update translation text from state (skips if user is editing)."""
         self._line = line
         self._theme_color = theme_color
         self._is_dark = is_dark
-        self._multi_selected = multi_selected
-        if not self._pending_edit:
+        if not self._pending_edit and self._trans_edit.text() != line.translation:
             self._trans_edit.setText(line.translation)
-        self._restyle()
+            self._trans_edit.setCursorPosition(0)
+        self._restyle(selected, multi_selected, at_current)
 
     def _on_text_changed(self, text: str) -> None:
         self._pending_edit = True
@@ -94,35 +89,19 @@ class _TranslationRow(QFrame):
             self._pending_edit = False
             self.translation_finished.emit(self._index)
 
-    def _restyle(self) -> None:
-        fg = "#eeeeee" if self._is_dark else "#111111"
-        theme = self._theme_color
-
-        border_style = f"3px solid {theme}"
-        self.setStyleSheet(
-            f"_TranslationRow {{"
-            f"  background-color: transparent;"
-            f"  border-left: {border_style};"
-            f"}}"
+    def _restyle(self, selected=False, multi=False, current=False) -> None:
+        key = (self._theme_color, self._is_dark, selected, multi, current)
+        if key == self._style_key:
+            return
+        self._style_key = key
+        fg, muted, accent = self._row_style(
+            self._theme_color, selected, multi, current, separator=True
         )
-
         self._trans_edit.setStyleSheet(
-            f"QLineEdit {{"
-            f"  color: {theme};"
-            f"  background: transparent;"
-            f"  border: none;"
-            f"  border-bottom: 1px dashed {_rgba(fg, 0.13)};"
-            f"  font-size: 13px;"
-            f"  font-style: italic;"
-            f"  padding: 2px 4px;"
-            f"}}"
-            f"QLineEdit:hover {{"
-            f"  border-bottom-color: {theme};"
-            f"}}"
-            f"QLineEdit:focus {{"
-            f"  border-bottom-color: {theme};"
-            f"  border-bottom-width: 2px;"
-            f"}}"
+            f"QLineEdit {{ color: {muted}; background: transparent; font-size: 14px;"
+            " padding: 0; border: none; border-radius: 0; border-bottom: 1px solid transparent; }"
+            f"QLineEdit:hover {{ border-bottom-color: {_rgba(fg, 0.24)}; }}"
+            f"QLineEdit:focus {{ color: {fg}; border-bottom-color: {accent}; }}"
         )
 
     def mousePressEvent(self, event) -> None:

@@ -24,7 +24,7 @@ from PyQt6.QtWidgets import (
 import mutagen
 from mutagen.id3 import ID3
 
-from ..core.audio_manager import extract_embedded_cover_image
+from ..core.cover_art import read_cover_image
 from ..core.lrc_parser import (
     LyricLine,
     LrcState,
@@ -198,7 +198,7 @@ def _set_vc(tags, key: str, value: str) -> None:
 
 def _read_cover(path: str) -> Optional[QPixmap]:
     """Extract the embedded cover as a QPixmap, or None."""
-    image = extract_embedded_cover_image(path)
+    image = read_cover_image(path)
     return QPixmap.fromImage(image) if image is not None else None
 
 

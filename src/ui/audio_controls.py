@@ -14,6 +14,7 @@ from PyQt6.QtWidgets import (
     QLabel,
     QLineEdit,
     QMenu,
+    QMessageBox,
     QPushButton,
     QSlider,
     QVBoxLayout,
@@ -66,8 +67,9 @@ class AudioControls(QWidget):
         super().__init__()
         self._mw = main_window
 
+        self.setProperty("uiRole", "toolbar")
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(6, 6, 6, 6)
+        layout.setContentsMargins(10, 6, 10, 6)
         layout.setSpacing(10)
 
         self._build_left(layout)
@@ -177,6 +179,7 @@ class AudioControls(QWidget):
         top.addStretch()
 
         self._mode_btn = QPushButton(_mode_icon_text(self._mw.playlist.mode))
+        self._mode_btn.setProperty("uiRole", "quiet")
         self._mode_btn.setObjectName("audioButton")
         self._mode_btn.setToolTip("播放模式")
         self._mode_btn.setFixedSize(34, 34)
@@ -191,6 +194,7 @@ class AudioControls(QWidget):
         top.addWidget(self._replay_btn)
 
         self._play_btn = QPushButton("▶")
+        self._play_btn.setProperty("uiRole", "primary")
         self._play_btn.setObjectName("bigPlayBtn")
         self._play_btn.setToolTip("播放")
         self._play_btn.setFixedSize(46, 46)
@@ -261,6 +265,7 @@ class AudioControls(QWidget):
         right.setAlignment(Qt.AlignmentFlag.AlignVCenter)
 
         self._lyric_btn = QPushButton()
+        self._lyric_btn.setProperty("uiRole", "quiet")
         self._lyric_btn.setObjectName("lyricToggleBtn")
         self._lyric_btn.setCheckable(True)
         self._lyric_btn.setToolTip("显示/隐藏歌词轴")
@@ -269,6 +274,7 @@ class AudioControls(QWidget):
         right.addWidget(self._lyric_btn)
 
         self._playlist_btn = QPushButton("☰")
+        self._playlist_btn.setProperty("uiRole", "quiet")
         self._playlist_btn.setObjectName("audioButton")
         self._playlist_btn.setToolTip("播放列表")
         self._playlist_btn.setCheckable(True)
@@ -376,7 +382,29 @@ class AudioControls(QWidget):
         from .song_info_dialog import SongInfoDialog
         path = self._mw.audio_manager.local_path
         if path:
-            SongInfoDialog(self._mw, {"path": path, "title": self._title_label.toolTip()}, self).exec()
+            menu = QMenu(self)
+            info_action = menu.addAction("歌曲信息")
+            probe_action = menu.addAction("音频解码诊断")
+            selected = menu.exec(self._more_btn.mapToGlobal(
+                self._more_btn.rect().bottomLeft()
+            ))
+            if selected == info_action:
+                SongInfoDialog(
+                    self._mw,
+                    {"path": path, "title": self._title_label.toolTip()},
+                    self,
+                ).exec()
+            elif selected == probe_action:
+                probe = self._mw.audio_manager.decoded_audio_probe
+                QMessageBox.information(
+                    self,
+                    "音频解码诊断",
+                    "当前音轨累计解码输出："
+                    f"{probe['buffers']} 个缓冲，{probe['frames']} 帧，"
+                    f"{probe['bytes']} 字节，采样率 {probe['sample_rate']} Hz。\n\n"
+                    "此数据只证明解码器输出，不代表设备已播放；"
+                    "Qt 的 QAudioOutput 未提供 underrun 计数。",
+                )
 
     def _refresh_song_info(self) -> None:
         """Fill title/subtitle from the current file's tags."""

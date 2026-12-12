@@ -13,6 +13,7 @@ from PyQt6.QtWidgets import (
     QCheckBox,
     QDialog,
     QFileDialog,
+    QFrame,
     QHBoxLayout,
     QInputDialog,
     QLabel,
@@ -37,7 +38,7 @@ from .synchronizer._ai_assist import (
     show_ai_assist_dialog,
 )
 from .synchronizer._expand_editor import ExpandEditorDialog
-from .synchronizer._helpers import _contrast_for_theme, _rgba
+from .synchronizer._helpers import _contrast_for_theme
 from .synchronizer._lyric_input import _LyricInput
 from .synchronizer._lyric_row import _LyricRow
 from .synchronizer._translation_row import _TranslationRow
@@ -65,7 +66,7 @@ class SynchronizerPage(QWidget):
         layout.setSpacing(0)
 
         self._toolbar = self._create_toolbar()
-        layout.addLayout(self._toolbar)
+        layout.addWidget(self._toolbar)
 
         self._lyric_input = _LyricInput(self)
         self._lyric_input.submit_requested.connect(self._on_lyric_input_submit)
@@ -79,6 +80,7 @@ class SynchronizerPage(QWidget):
         self._btn_expand.setFont(QFont("Segoe UI Symbol", 13))
         self._btn_expand.setCursor(Qt.CursorShape.PointingHandCursor)
         self._btn_expand.clicked.connect(self._on_expand_input)
+        self._restyle_input()
         QTimer.singleShot(0, self._reposition_expand_button)
 
         self._scroll = QScrollArea()
@@ -89,8 +91,8 @@ class SynchronizerPage(QWidget):
         self._rows_container = QWidget()
         self._rows_container.setObjectName("lyricList")
         self._rows_layout = QVBoxLayout(self._rows_container)
-        self._rows_layout.setContentsMargins(4, 4, 4, 4)
-        self._rows_layout.setSpacing(1)
+        self._rows_layout.setContentsMargins(8, 6, 8, 6)
+        self._rows_layout.setSpacing(0)
         self._rows_layout.addStretch()
 
         self._scroll.setWidget(self._rows_container)
@@ -131,61 +133,68 @@ class SynchronizerPage(QWidget):
 
         self._rebuild_all()
 
-    def _create_toolbar(self) -> QHBoxLayout:
+    def _create_toolbar(self) -> QFrame:
         """Build the top toolbar with action buttons and mode toggle."""
-        toolbar = QHBoxLayout()
-        toolbar.setContentsMargins(8, 4, 8, 4)
-        toolbar.setSpacing(6)
+        panel = QFrame()
+        panel.setProperty("uiRole", "toolbar")
+        toolbar = QHBoxLayout(panel)
+        toolbar.setContentsMargins(10, 7, 10, 7)
+        toolbar.setSpacing(4)
 
         self._btn_translate = QPushButton("翻译")
         self._btn_translate.setToolTip("切换翻译编辑模式")
         self._btn_translate.setCheckable(True)
         self._btn_translate.setChecked(False)
         self._btn_translate.clicked.connect(self._on_translate_toggle)
-        toolbar.addWidget(self._btn_translate)
 
         self._btn_pattern_match = QPushButton("模式匹配")
         self._btn_pattern_match.setToolTip("从粘贴的翻译文本中匹配翻译")
         self._btn_pattern_match.clicked.connect(self._on_pattern_match)
         self._btn_pattern_match.hide()
-        toolbar.addWidget(self._btn_pattern_match)
 
         self._btn_new = QPushButton("新建")
         self._btn_new.setToolTip("创建与当前音频同名的空白歌词草稿")
         self._btn_new.clicked.connect(self._on_new_draft)
-        toolbar.addWidget(self._btn_new)
 
         self._btn_import = QPushButton("导入")
         self._btn_import.setToolTip("导入 LRC 文件")
         self._btn_import.clicked.connect(self._on_import)
-        toolbar.addWidget(self._btn_import)
 
         self._btn_export = QPushButton("导出")
         self._btn_export.setToolTip("导出 LRC 文件")
         self._btn_export.clicked.connect(self._on_export)
-        toolbar.addWidget(self._btn_export)
 
         self._btn_edit = QPushButton("编辑")
         self._btn_edit.setToolTip("直接编辑歌词文本")
         self._btn_edit.clicked.connect(self._on_edit_text)
-        toolbar.addWidget(self._btn_edit)
 
         self._btn_save = QPushButton("保存")
         self._btn_save.setToolTip("保存并覆写源 LRC 文件")
         self._btn_save.clicked.connect(self._on_save)
-        toolbar.addWidget(self._btn_save)
 
-        self._btn_unfinished = QPushButton("⚠ 可能未完成")
+        self._btn_unfinished = QPushButton("可能未完成")
         self._btn_unfinished.setToolTip(
             "列出媒体库里最后一行歌词时间戳为 0（或没有时间戳）的歌曲，"
             "选中即载入继续打轴"
         )
         self._btn_unfinished.clicked.connect(self._on_show_unfinished)
-        toolbar.addWidget(self._btn_unfinished)
 
+        for button in (self._btn_new, self._btn_import, self._btn_export, self._btn_edit,
+                       self._btn_pattern_match, self._btn_unfinished):
+            button.setProperty("uiRole", "quiet")
+        self._btn_save.setProperty("uiRole", "primary")
+        toolbar.addWidget(self._btn_new)
+        toolbar.addWidget(self._btn_import)
+        toolbar.addWidget(self._btn_export)
+        toolbar.addSpacing(12)
+        toolbar.addWidget(self._btn_edit)
+        toolbar.addWidget(self._btn_translate)
+        toolbar.addWidget(self._btn_pattern_match)
         toolbar.addStretch()
-
-        return toolbar
+        toolbar.addWidget(self._btn_unfinished)
+        toolbar.addSpacing(6)
+        toolbar.addWidget(self._btn_save)
+        return panel
 
     def set_space_button_visible(self, visible: bool) -> None:
         """Show/hide the on-screen space button (from preferences)."""
@@ -276,7 +285,7 @@ class SynchronizerPage(QWidget):
             "  ●  [时间戳]翻译文本（直接作为翻译）\n"
         )
         instr_label.setWordWrap(True)
-        instr_label.setStyleSheet("font-size: 12px; color: #888; padding-bottom: 4px;")
+        instr_label.setProperty("uiRole", "pageSubtitle")
         dlg_layout.addWidget(instr_label)
 
         text_edit = QPlainTextEdit()
@@ -288,7 +297,6 @@ class SynchronizerPage(QWidget):
         dlg_layout.addWidget(text_edit, stretch=1)
 
         cb_overwrite = QCheckBox("覆写已有翻译（默认跳过已翻译的行）")
-        cb_overwrite.setStyleSheet("font-size: 12px; color: #aaa;")
         dlg_layout.addWidget(cb_overwrite)
 
         btn_layout = QHBoxLayout()
@@ -297,13 +305,6 @@ class SynchronizerPage(QWidget):
         btn_ai_assist = QPushButton("AI辅助")
         btn_ai_assist.setToolTip("通过 AI 聊天网站或 API 自动生成翻译")
         btn_ai_assist.clicked.connect(lambda: self._on_ai_assist(target_text_edit=text_edit))
-        btn_ai_assist.setStyleSheet(
-            "QPushButton {"
-            "  font-size: 13px; padding: 6px 14px; border: 1px solid #aaa;"
-            "  border-radius: 4px;"
-            "}"
-            "QPushButton:hover { border-color: #58a6ff; color: #58a6ff; }"
-        )
         btn_layout.addWidget(btn_ai_assist)
 
         btn_cancel = QPushButton("取消")
@@ -630,7 +631,7 @@ class SynchronizerPage(QWidget):
         dlg_layout.addWidget(listing, stretch=1)
 
         hint = QLabel("双击条目或按「载入」，把这首歌载入打轴页继续")
-        hint.setStyleSheet("color: gray; font-size: 12px;")
+        hint.setProperty("uiRole", "pageSubtitle")
         dlg_layout.addWidget(hint)
 
         buttons = QDialogButtonBox(
@@ -1116,7 +1117,6 @@ class SynchronizerPage(QWidget):
         is_dark = is_dark_theme()
 
         self._update_input_visibility()
-        self._restyle_input()
         self._restyle_space_button()
 
 
@@ -1142,17 +1142,13 @@ class SynchronizerPage(QWidget):
                 theme_color=theme_color,
                 is_dark=is_dark,
                 multi_selected=multi_sel,
+                paired=self._translation_mode,
             )
-
-        if self._translation_mode:
-            for i, trans_row in enumerate(self._trans_rows):
-                if i < len(state.lyric):
-                    trans_row.update_state(
-                        line=state.lyric[i],
-                        theme_color=theme_color,
-                        is_dark=is_dark,
-                        multi_selected=(i in self._multi_selected),
-                    )
+            if self._translation_mode:
+                self._trans_rows[i].update_state(
+                    line=line, theme_color=theme_color, is_dark=is_dark,
+                    selected=selected, multi_selected=multi_sel, at_current=at_current,
+                )
 
     def _get_sync_time(self) -> float:
         """Return current audio time minus the reaction-time offset."""
@@ -1565,42 +1561,14 @@ class SynchronizerPage(QWidget):
 
     def _restyle_input(self) -> None:
         """Apply theme styling to the lyric input box + its expand icon."""
-        prefs = self._mw.config.get_preferences()
-        theme_color = prefs.get("themeColor", "#f58ea8")
-        is_dark = is_dark_theme()
-        fg = "#eeeeee" if is_dark else "#111111"
-
         self._lyric_input.setStyleSheet(
-            f"QPlainTextEdit {{"
-            f"  color: {fg};"
-            f"  font-size: 14px;"
-            f"  background-color: {_rgba(theme_color, 0.07)};"
-            f"  border: 1px solid {theme_color};"
-            f"  border-radius: 4px;"
-            f"  padding: 4px 8px;"
-            f"  margin: 2px 4px;"
-            f"}}"
-            f"QPlainTextEdit:focus {{"
-            f"  border-color: {theme_color};"
-            f"  background-color: {_rgba(theme_color, 0.13)};"
-            f"}}"
+            "QPlainTextEdit { padding: 3px 34px 3px 8px; margin: 4px 8px 0; }"
         )
-
-        if hasattr(self, "_btn_expand"):
-            self._btn_expand.setStyleSheet(
-                f"QPushButton {{"
-                f"  border: none; background: transparent;"
-                f"  color: {_rgba(fg, 0.5)}; border-radius: 6px;"
-                f"}}"
-                f"QPushButton:hover {{"
-                f"  background-color: {_rgba(theme_color, 0.15)};"
-                f"  color: {theme_color};"
-                f"}}"
-                f"QPushButton:pressed {{"
-                f"  background-color: {_rgba(theme_color, 0.25)};"
-                f"  color: {theme_color};"
-                f"}}"
-            )
+        self._btn_expand.setStyleSheet(
+            "QPushButton { padding: 0; min-width: 0; min-height: 0; border: none;"
+            " background: transparent; font-family: 'Segoe UI Symbol'; font-size: 17px; }"
+            "QPushButton:hover { background: palette(midlight); }"
+        )
         self._reposition_expand_button()
 
     def _reposition_expand_button(self) -> None:
@@ -1610,7 +1578,7 @@ class SynchronizerPage(QWidget):
             return
         w = self._lyric_input.width()
         h = self._lyric_input.height()
-        btn.move(max(0, w - btn.width() - 6), max(0, h - btn.height() - 4))
+        btn.move(max(0, w - btn.width() - 14), max(0, h - btn.height() - 4))
 
     def _scroll_to_row(self, index: int) -> None:
         """Scroll so the given row is visible."""

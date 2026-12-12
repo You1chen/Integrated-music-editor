@@ -15,7 +15,7 @@ from PyQt6.QtCore import (
     QUrl,
     pyqtSignal,
 )
-from PyQt6.QtMultimedia import QAudioOutput, QMediaPlayer
+from PyQt6.QtMultimedia import QAudioBufferOutput, QAudioOutput, QMediaPlayer
 
 from .lrc_parser import guard
 
@@ -94,6 +94,10 @@ class AudioManager(QObject):
         self._player = QMediaPlayer()
         self._output = QAudioOutput()
         self._player.setAudioOutput(self._output)
+        self._decode_probe = QAudioBufferOutput(self._player)
+        self._player.setAudioBufferOutput(self._decode_probe)
+        self._reset_decode_probe()
+        self._decode_probe.audioBufferReceived.connect(self._on_audio_buffer)
         self._ready_notified = False
 
         self._timer = QTimer()
@@ -107,6 +111,28 @@ class AudioManager(QObject):
         self._player.metaDataChanged.connect(self.meta_data_changed.emit)
         self._player.sourceChanged.connect(self.current_source_changed.emit)
         self._player.mediaStatusChanged.connect(self._on_media_status_changed)
+
+    @property
+    def decoded_audio_probe(self) -> dict[str, int]:
+        """Decoded output totals; this does not measure device underruns."""
+        return {
+            "buffers": self._decoded_audio_buffers,
+            "frames": self._decoded_audio_frames,
+            "bytes": self._decoded_audio_bytes,
+            "sample_rate": self._decoded_sample_rate,
+        }
+
+    def _reset_decode_probe(self) -> None:
+        self._decoded_audio_frames = 0
+        self._decoded_audio_bytes = 0
+        self._decoded_audio_buffers = 0
+        self._decoded_sample_rate = 0
+
+    def _on_audio_buffer(self, buffer) -> None:
+        self._decoded_audio_buffers += 1
+        self._decoded_audio_frames += buffer.frameCount()
+        self._decoded_audio_bytes += buffer.byteCount()
+        self._decoded_sample_rate = buffer.format().sampleRate()
 
     @property
     def src(self) -> str:
@@ -235,6 +261,7 @@ class AudioManager(QObject):
         if source == self._player.source():
             self._player.setSource(QUrl())
         self._ready_notified = False
+        self._reset_decode_probe()
         self._player.setSource(source)
         return True
 

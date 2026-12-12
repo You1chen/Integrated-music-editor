@@ -74,14 +74,17 @@ class HomePage(QWidget):
         self._audio_tags: dict[str, str] = {}
 
         outer = QVBoxLayout(self)
-        outer.setContentsMargins(20, 16, 20, 16)
+        outer.setContentsMargins(24, 20, 24, 18)
         self._surface = _CardSurface()
         outer.addWidget(self._surface)
         content = QVBoxLayout(self._surface)
-        content.setContentsMargins(22, 14, 22, 20)
+        content.setContentsMargins(26, 16, 24, 22)
         content.setSpacing(10)
 
         actions = QHBoxLayout()
+        self._now_playing = QLabel("当前曲目")
+        self._now_playing.setProperty("uiRole", "eyebrow")
+        actions.addWidget(self._now_playing)
         actions.addStretch()
         self._mode_btn = QPushButton()
         self._mode_btn.setToolTip("切换原文、译文与双语")
@@ -224,11 +227,13 @@ class HomePage(QWidget):
                 background: transparent; color: {text}; }}
             QPushButton#homeCover:hover {{ border-color: {accent}; background: {hover_css}; }}
         """)
-        self._title.setStyleSheet(f"color: {text}; font-size: 22px; font-weight: 700; background: transparent;")
+        self._now_playing.setStyleSheet(f"color: {accent}; font-size: 12px; font-weight: 700;")
+        self._title.setStyleSheet(f"color: {text}; font-size: 26px; font-weight: 700; background: transparent;")
         self._subtitle.setStyleSheet(f"color: {palette.secondary.name()}; font-size: 13px; background: transparent;")
         for button in self._action_buttons:
+            outline = border if button is self._share_btn else "transparent"
             button.setStyleSheet(f"""
-                QPushButton {{ border: 1px solid {border}; border-radius: 13px;
+                QPushButton {{ border: 1px solid {outline}; border-radius: 10px;
                     padding: 5px 12px; color: {text}; background: transparent; }}
                 QPushButton:hover {{ border-color: {accent}; background: {hover_css}; }}
                 QPushButton:disabled {{ color: {palette.secondary.name()}; }}
@@ -290,12 +295,23 @@ class HomePage(QWidget):
         if not file_path:
             return
 
+        from ..core.cover_art import encode_cover_image, read_cover_image
         from .meta_editor_page import CoverCropDialog
         crop_dialog = CoverCropDialog(file_path, self)
         if crop_dialog.exec() != CoverCropDialog.DialogCode.Accepted or audio.src != source:
             return
 
         self._cover_data, self._cover_mime = crop_dialog.get_result()
+        if self._cover_data:
+            bounded = read_cover_image(self._cover_data)
+            if bounded is None:
+                QMessageBox.warning(self, "封面图片", "图片读取失败，请重新选择封面。")
+                return
+            try:
+                self._cover_data, self._cover_mime = encode_cover_image(bounded)
+            except (OSError, ValueError) as error:
+                QMessageBox.warning(self, "封面图片", str(error))
+                return
         if not self._cover_data:
             self._show_placeholder()
             return
@@ -322,8 +338,8 @@ class HomePage(QWidget):
 
         try:
             audio = mutagen.File(path)
-        except Exception:
-            print("无法写入音频文件")
+        except Exception as error:
+            QMessageBox.warning(self, "封面保存失败", f"无法读取音频文件：{error}")
             return
 
         if audio is None:
@@ -351,8 +367,9 @@ class HomePage(QWidget):
                         data=self._cover_data,
                     )
                 )
-                audio.save()
+                self._save_cover_atomically(path, audio)
                 self._after_cover_saved()
+                QMessageBox.information(self, "封面已保存", "封面已写入音频文件。")
                 return
 
             if hasattr(audio, "clear_pictures") and hasattr(audio, "add_picture"):
@@ -364,13 +381,23 @@ class HomePage(QWidget):
                 pic.data = self._cover_data
                 audio.clear_pictures()
                 audio.add_picture(pic)
-                audio.save()
+                self._save_cover_atomically(path, audio)
                 self._after_cover_saved()
+                QMessageBox.information(self, "封面已保存", "封面已写入音频文件。")
                 return
 
-            print("该格式不支持写入封面")
-        except Exception:
-            print("保存封面失败")
+            QMessageBox.warning(self, "封面保存失败", "该格式不支持写入封面。")
+        except Exception as error:
+            try:
+                self._reload_track()
+            except Exception:
+                pass
+            QMessageBox.warning(self, "封面保存失败", f"写入音频文件时出错：{error}")
+
+    @staticmethod
+    def _save_cover_atomically(path: str, audio) -> None:
+        from .meta_editor_page import MetaEditorPage
+        MetaEditorPage._save_audio_atomically(audio, path)
 
     def _after_cover_saved(self) -> None:
         """Report success and force the meta editor to re-read the file."""
@@ -397,8 +424,9 @@ class HomePage(QWidget):
             self._show_placeholder()
             return
 
-        self._cover_image = QImage.fromData(self._cover_data)
-        if self._cover_image.isNull():
+        from ..core.cover_art import read_cover_image
+        self._cover_image = read_cover_image(self._cover_data)
+        if self._cover_image is None:
             self._show_placeholder()
             return
         self._surface.art = soft_cover(self._cover_image, 2)
@@ -439,9 +467,22 @@ class HomePage(QWidget):
     def resizeEvent(self, event) -> None:
         """Keep enough room for the lyric column on a narrow window."""
         super().resizeEvent(event)
-        width = max(136, min(390, int(self.width() * 0.36)))
-        side = max(112, min(width, self.height() - 142))
+        width = max(150, min(400, int(self.width() * 0.36)))
+        # Measure what the card actually leaves for cover + title + subtitle.
+        # Using the page height directly lets the fixed square grow over the
+        # title at large sizes, which is the overlap users see on the card.
         self._track.setFixedWidth(width)
+        self._title.ensurePolished()
+        self._subtitle.ensurePolished()
+        content_height = self._surface.height() - 16 - 22
+        actions_height = max(30, self._now_playing.sizeHint().height())
+        labels_height = (
+            self._title.sizeHint().height()
+            + self._subtitle.sizeHint().height()
+            + 2 * self._track.layout().spacing()
+        )
+        available = content_height - actions_height - 10 - labels_height - 8
+        side = max(96, min(width, int(available)))
         self._cover_btn.setFixedSize(side, side)
         self._paint_cover_icon()
         self._refresh_song_info()

@@ -97,7 +97,7 @@ def apply_theme(prefs: dict) -> None:
     try:
         from PyQt6.QtCore import Qt as QtCore
         scheme = app.styleHints().colorScheme()
-        system_dark = (int(scheme) == 1)
+        system_dark = (scheme == QtCore.ColorScheme.Dark)
     except (AttributeError, ImportError, TypeError):
         pass
 
@@ -107,21 +107,24 @@ def apply_theme(prefs: dict) -> None:
     )
 
     if dark:
-        bg = "#121417"
-        surface = "#1a1e24"
-        fg = "#e7e9ec"
+        bg = "#11151c"
+        surface = "#1a202a"
+        fg = "#edf1f7"
     else:
-        bg = "#f5f6f8"
+        bg = "#f1f4f8"
         surface = "#ffffff"
-        fg = "#1a1d23"
+        fg = "#1c2738"
 
     accent = theme_color
     accent_contrast = "#111111" if _is_light_color(r, g, b) else "#eeeeee"
-    accent_soft = _rgba(accent, 0.16)
-    accent_soft_strong = _rgba(accent, 0.30)
-    border = _rgba(fg, 0.12)
-    border_strong = _rgba(fg, 0.22)
-    muted = _blend(fg, bg, 0.55)
+    accent_soft = _blend(accent, surface, 0.15)
+    hover = _blend(fg, surface, 0.065)
+    pressed = _blend(fg, surface, 0.12)
+    accent_ink = _blend(accent, fg, 0.52 if dark else 0.29)
+    accent_soft_strong = _blend(accent, surface, 0.24)
+    border = _blend(fg, surface, 0.10)
+    border_strong = _blend(fg, surface, 0.22)
+    muted = _blend(fg, bg, 0.68)
     faint = _blend(fg, bg, 0.34)
 
     global _CURRENT_DARK, _CURRENT_BG, _CURRENT_FG, _CURRENT_THEME_COLOR
@@ -130,8 +133,8 @@ def apply_theme(prefs: dict) -> None:
     _CURRENT_FG = fg
     _CURRENT_THEME_COLOR = theme_color
 
-    radius = "9px"
-    radius_sm = "6px"
+    radius = "12px"
+    radius_sm = "8px"
 
     qss = f"""
     /* ── Global ─────────────────────────────────────── */
@@ -142,6 +145,23 @@ def apply_theme(prefs: dict) -> None:
         font-size: 14px;
     }}
     QLabel {{ background: transparent; }}
+    QLabel[uiRole="pageTitle"] {{ font-size: 25px; font-weight: 700; color: {fg}; }}
+    QLabel[uiRole="pageSubtitle"] {{ font-size: 13px; color: {muted}; }}
+    QLabel[uiRole="sectionTitle"] {{ font-size: 15px; font-weight: 700; color: {fg}; }}
+    QLabel[uiRole="eyebrow"] {{ font-size: 11px; font-weight: 700; color: {accent_ink}; }}
+    QFrame[uiRole="panel"], QWidget[uiRole="panel"] {{
+        background: {surface}; border-radius: 16px; border: 1px solid {border};
+    }}
+    QWidget[uiRole="toolbar"] {{ background: transparent; border: 0; }}
+    QPushButton[uiRole="primary"] {{
+        background: {accent}; color: {accent_contrast}; border: 1px solid {accent}; font-weight: 700;
+    }}
+    QPushButton[uiRole="primary"]:hover {{ background: {_blend(fg, accent, 0.12)}; }}
+    QPushButton[uiRole="primary"]:disabled {{ background: {hover}; color: {faint}; border-color: {border}; }}
+    QPushButton[uiRole="quiet"] {{ background: transparent; border: 1px solid transparent; }}
+    QPushButton[uiRole="quiet"]:hover {{ background: {hover}; }}
+    QPushButton[uiRole="quiet"]:checked {{ background: {accent_soft}; color: {accent_ink}; }}
+    QPushButton[uiRole="quiet"]:disabled {{ color: {faint}; background: transparent; }}
 
     QToolTip {{
         background-color: {surface};
@@ -155,16 +175,19 @@ def apply_theme(prefs: dict) -> None:
     #headerBar {{
         background-color: {surface};
         border-bottom: 1px solid {border};
-        padding: 4px 10px;
     }}
+    #appMark {{
+        color: {accent_contrast}; background: {accent}; border-radius: 10px;
+        font-size: 21px; font-weight: 700;
+    }}
+    #appCaption {{ color: {muted}; font-size: 9px; font-weight: 700; }}
     #appTitle {{
-        font-size: 17px;
+        font-size: 15px;
         font-weight: 700;
-        color: {accent};
-        padding: 0 8px;
+        color: {fg};
     }}
     #navTab {{
-        padding: 6px 14px;
+        padding: 8px 13px;
         border: none;
         border-radius: {radius};
         background: transparent;
@@ -176,8 +199,8 @@ def apply_theme(prefs: dict) -> None:
         color: {fg};
     }}
     #navTab:checked {{
-        background-color: {accent};
-        color: {accent_contrast};
+        background-color: {accent_soft};
+        color: {accent_ink};
         font-weight: 600;
     }}
 
@@ -185,7 +208,6 @@ def apply_theme(prefs: dict) -> None:
     #footerBar {{
         background-color: {surface};
         border-top: 1px solid {border};
-        padding: 4px 10px;
     }}
 
     /* ── Audio Controls ────────────────────────────── */
@@ -345,15 +367,15 @@ def apply_theme(prefs: dict) -> None:
         background: transparent;
         border: none;
         border-bottom: 1px solid {border};
-        border-radius: 6px;
+        border-radius: 9px;
     }}
     #queueRow:hover {{
         background-color: {accent_soft};
     }}
     #queueRow[current="true"] {{
         background-color: {accent_soft};
-        border-bottom: 1px solid {border};
-        border-radius: 6px;
+        border-left: 2px solid {accent};
+        border-radius: 9px;
     }}
     #queueRow[current="true"]:hover {{
         background-color: {accent_soft_strong};
@@ -363,46 +385,27 @@ def apply_theme(prefs: dict) -> None:
         border-radius: 4px;
     }}
 
-    /* ── Buttons (generic) ─────────────────────────── */
+    /* Shared button hierarchy */
     QPushButton {{
-        border: 1px solid {border_strong};
-        border-radius: {radius};
-        padding: 6px 14px;
-        background: transparent;
+        border: 1px solid transparent;
+        border-radius: {radius_sm};
+        padding: 6px 12px;
+        background: {surface};
         color: {fg};
     }}
-    QPushButton:hover {{
-        background-color: {accent};
-        color: {accent_contrast};
-        border-color: {accent};
-    }}
-    QPushButton:pressed {{
-        background-color: {accent};
-        color: {accent_contrast};
-        border-color: {accent};
-    }}
-    QPushButton:checked {{
-        background-color: {accent};
-        color: {accent_contrast};
-        border-color: {accent};
-        font-weight: 600;
-    }}
-    QPushButton:disabled {{
-        color: {faint};
-        border-color: {border};
-        background-color: transparent;
-    }}
-    QPushButton:default {{
-        border: 2px solid {accent};
-        font-weight: 600;
-    }}
+    QPushButton:hover {{ background: {hover}; }}
+    QPushButton:pressed {{ background: {pressed}; }}
+    QPushButton:checked {{ background: {accent_soft}; color: {accent_ink}; font-weight: 600; }}
+    QPushButton:disabled {{ color: {faint}; background: transparent; }}
+    QPushButton:focus {{ border-color: {border_strong}; }}
+    QPushButton:default {{ border-color: {accent_ink}; font-weight: 600; }}
 
     /* ── Inputs ────────────────────────────────────── */
     QLineEdit, QPlainTextEdit, QTextEdit, QComboBox,
     QSpinBox, QDoubleSpinBox {{
-        border: 1px solid {border_strong};
-        border-radius: {radius};
-        padding: 5px 10px;
+        border: 1px solid {border};
+        border-radius: {radius_sm};
+        padding: 6px 10px;
         background-color: {surface};
         color: {fg};
         selection-background-color: {accent};
@@ -410,7 +413,7 @@ def apply_theme(prefs: dict) -> None:
     }}
     QLineEdit:hover, QPlainTextEdit:hover, QTextEdit:hover,
     QComboBox:hover, QSpinBox:hover, QDoubleSpinBox:hover {{
-        border-color: {accent};
+        border-color: {border_strong};
     }}
     QLineEdit:focus, QPlainTextEdit:focus, QTextEdit:focus,
     QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus {{
@@ -506,8 +509,8 @@ def apply_theme(prefs: dict) -> None:
         color: {fg};
     }}
     QTabBar::tab:selected {{
-        background-color: {accent};
-        color: {accent_contrast};
+        background-color: {accent_soft};
+        color: {accent_ink};
     }}
 
     /* ── Menu ──────────────────────────────────────── */
@@ -523,8 +526,8 @@ def apply_theme(prefs: dict) -> None:
         border-radius: {radius_sm};
     }}
     QMenu::item:selected {{
-        background: {accent};
-        color: {accent_contrast};
+        background: {accent_soft};
+        color: {fg};
     }}
     QMenu::item:disabled {{
         color: {faint};
@@ -537,8 +540,8 @@ def apply_theme(prefs: dict) -> None:
 
     /* ── GroupBox ──────────────────────────────────── */
     QGroupBox {{
-        border: 1px solid {border};
-        border-radius: {radius};
+        border: none;
+        border-top: 1px solid {border};
         margin-top: 12px;
         padding-top: 16px;
         font-weight: 600;
@@ -573,7 +576,7 @@ def apply_theme(prefs: dict) -> None:
     QCheckBox::indicator, QRadioButton::indicator {{
         width: 18px;
         height: 18px;
-        border: 2px solid {border_strong};
+        border: 1px solid {border_strong};
         border-radius: 5px;
         background: {surface};
     }}
@@ -630,16 +633,18 @@ def apply_theme(prefs: dict) -> None:
         background: transparent;
     }}
 
+    #lyricStatusDot {{ color: {accent_ink}; font-size: 13px; font-weight: 700; }}
+
     /* ── Scroll area / editor ──────────────────────── */
+    #metaEditorSurface {{ background: transparent; border: none; }}
     QScrollArea {{ border: none; background: transparent; }}
     QScrollArea > QWidget > QWidget {{ background: transparent; }}
     #editorArea {{
-        border: 1px solid {accent};
-        border-radius: {radius};
-        background: transparent;
-        font-size: 14px;
-        padding: 8px;
+        border: 1px solid {border}; border-radius: 16px;
+        background: {surface}; font-family: "Cascadia Mono", "Consolas", monospace;
+        font-size: 14px; padding: 13px;
     }}
+    #editorArea:focus {{ border-color: {border_strong}; }}
 
     /* ── Synchronizer ──────────────────────────────── */
     #lyricList {{
@@ -647,8 +652,6 @@ def apply_theme(prefs: dict) -> None:
         border: none;
     }}
     """
-
-    app.setStyleSheet(qss)
 
     palette = QPalette()
     palette.setColor(QPalette.ColorRole.Window, QColor(bg))
@@ -663,8 +666,14 @@ def apply_theme(prefs: dict) -> None:
         QPalette.ColorRole.HighlightedText,
         QColor("#111111" if _is_light_color(r, g, b) else "#eeeeee"),
     )
+    palette.setColor(QPalette.ColorRole.Mid, QColor(muted))
+    palette.setColor(QPalette.ColorRole.Midlight, QColor(border))
     palette.setColor(QPalette.ColorRole.PlaceholderText, QColor(faint))
     app.setPalette(palette)
+    # Palette-dependent QSS values (mid/midlight/alternate base) must be
+    # resolved after the new palette is installed, otherwise a theme switch
+    # can retain the previous theme's separator and input colors.
+    app.setStyleSheet(qss)
 
     theme_events.changed.emit()
 

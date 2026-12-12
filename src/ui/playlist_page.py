@@ -7,13 +7,16 @@ from datetime import datetime
 from typing import TYPE_CHECKING
 
 from PyQt6.QtCore import (
+    QSize,
     Qt,
     QThread,
     QTimer,
     pyqtSignal,
 )
+from PyQt6.QtGui import QPainter, QPalette
 from PyQt6.QtWidgets import (
     QFileDialog,
+    QFrame,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -26,7 +29,6 @@ from PyQt6.QtWidgets import (
 )
 
 from ..core.lrc_parser import parse as parse_lrc
-from .content_stack import _CURRENT_THEME_COLOR, _CURRENT_DARK, _rgba
 
 if TYPE_CHECKING:
     from .main_window import MainWindow
@@ -301,6 +303,39 @@ class _TreeNode:
         return n
 
 
+# Shared by the table heading and each song row, regardless of folder depth.
+_ARTIST_WIDTH, _LYRIC_WIDTH, _DURATION_WIDTH, _LIKE_WIDTH = 152, 60, 52, 36
+_ROW_INSET, _ROW_GAP = 14, 12
+
+
+class _TrackText(QLabel):
+    """Single-line table cell that elides without imposing a minimum width."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        self.setTextFormat(Qt.TextFormat.PlainText)
+        self.setMinimumWidth(0)
+
+    def sizeHint(self):
+        # Never demand a width: the surrounding columns are fixed, and the
+        # title column absorbs the remaining space. Returning the text width
+        # here made QHBoxLayout over-allocate and overlap the fixed columns.
+        return QSize(0, super().sizeHint().height())
+
+    def minimumSizeHint(self):
+        return QSize(0, super().minimumSizeHint().height())
+
+    def paintEvent(self, event) -> None:
+        area = self.contentsRect().adjusted(max(0, self.indent()), 0, 0, 0)
+        painter = QPainter(self)
+        painter.setPen(self.palette().color(self.foregroundRole()))
+        painter.drawText(
+            area, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+            self.fontMetrics().elidedText(self.text(), Qt.TextElideMode.ElideRight, area.width()),
+        )
+
+
 class _SongRow(QWidget):
     """A single song row with hover highlight."""
 
@@ -317,7 +352,6 @@ class _SongRow(QWidget):
         super().__init__(parent)
         self._song = song
         self._liked = song.get("liked", False)
-        self._hover = False
 
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setAttribute(Qt.WidgetAttribute.WA_Hover, True)
@@ -325,22 +359,37 @@ class _SongRow(QWidget):
         self.customContextMenuRequested.connect(self._on_context_menu)
 
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(24 + indent * 20, 5, 16, 5)
-        layout.setSpacing(8)
+        layout.setContentsMargins(_ROW_INSET, 4, _ROW_INSET, 4)
+        layout.setSpacing(_ROW_GAP)
+        self.setMinimumHeight(48)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
 
-        self._title_label = QLabel()
-        self._title_label.setSizePolicy(
-            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred
-        )
-        layout.addWidget(self._title_label)
+        self._title_label = _TrackText()
+        self._title_label.setWordWrap(False)
+        self._title_label.setIndent(min(indent, 5) * 12)
+        layout.addWidget(self._title_label, 1)
 
+        self._artist_label = _TrackText()
+        self._artist_label.setWordWrap(False)
+        self._artist_label.setProperty("uiRole", "pageSubtitle")
+        self._artist_label.setFixedWidth(_ARTIST_WIDTH)
+        layout.addWidget(self._artist_label)
+
+        self._lyric_cell = QWidget()
+        self._lyric_cell.setFixedWidth(_LYRIC_WIDTH)
+        self._lyric_cell.setProperty("uiRole", "toolbar")
+        lyric_layout = QHBoxLayout(self._lyric_cell)
+        lyric_layout.setContentsMargins(0, 0, 0, 0)
         self._lrc_label = QLabel()
+        self._lrc_label.setProperty("uiRole", "pageSubtitle")
+        self._lrc_label.setObjectName("lyricStatusDot")
         self._lrc_label.setToolTip("存在同名歌词文件")
-        layout.addWidget(self._lrc_label)
+        lyric_layout.addWidget(self._lrc_label, alignment=Qt.AlignmentFlag.AlignCenter)
+        layout.addWidget(self._lyric_cell)
 
         self._dur_label = QLabel()
-        self._dur_label.setStyleSheet("font-size: 13px; color: gray;")
-        self._dur_label.setFixedWidth(48)
+        self._dur_label.setProperty("uiRole", "pageSubtitle")
+        self._dur_label.setFixedWidth(_DURATION_WIDTH)
         self._dur_label.setAlignment(
             Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
         )
@@ -349,14 +398,13 @@ class _SongRow(QWidget):
         self._refresh_labels()
 
         self._like_btn = QPushButton()
-        self._like_btn.setFixedSize(30, 30)
+        self._like_btn.setProperty("uiRole", "quiet")
+        self._like_btn.setFixedSize(_LIKE_WIDTH, 30)
         self._like_btn.setFlat(True)
         self._like_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._like_btn.clicked.connect(self._on_like)
         self._refresh_like_btn()
         layout.addWidget(self._like_btn)
-
-        self._apply_bg()
 
     def _on_like(self) -> None:
         self._liked = not self._liked
@@ -373,22 +421,14 @@ class _SongRow(QWidget):
 
     def _refresh_like_btn(self) -> None:
         """Update like button appearance based on liked state."""
-        if self._liked:
-            self._like_btn.setText("❤")
-            self._like_btn.setToolTip("取消喜欢")
-            self._like_btn.setStyleSheet(
-                "QPushButton { border: none; font-size: 17px; padding: 0;"
-                " color: #e74c3c; }"
-                "QPushButton:hover { font-size: 20px; }"
-            )
-        else:
-            self._like_btn.setText("♡")
-            self._like_btn.setToolTip("喜欢")
-            self._like_btn.setStyleSheet(
-                "QPushButton { border: none; font-size: 17px; padding: 0;"
-                " color: #999999; }"
-                "QPushButton:hover { font-size: 20px; color: #e74c3c; }"
-            )
+        self._like_btn.setText("♥" if self._liked else "♡")
+        self._like_btn.setToolTip("取消喜欢" if self._liked else "喜欢")
+        self._like_btn.setAccessibleName(self._like_btn.toolTip())
+        ink = "color: palette(highlight);" if self._liked else "color: palette(mid);"
+        self._like_btn.setStyleSheet(
+            f"QPushButton {{ font-size: 17px; padding: 0; {ink} }}"
+            "QPushButton:hover { color: palette(highlight); }"
+        )
 
     def mousePressEvent(self, event) -> None:
         if event.button() == Qt.MouseButton.LeftButton:
@@ -396,39 +436,38 @@ class _SongRow(QWidget):
         super().mousePressEvent(event)
 
     def enterEvent(self, event) -> None:
-        self._hover = True
-        self._apply_bg()
+        self.update()
         super().enterEvent(event)
 
     def leaveEvent(self, event) -> None:
-        self._hover = False
-        self._apply_bg()
+        self.update()
         super().leaveEvent(event)
 
-    def _apply_bg(self) -> None:
-        if self._hover:
-            theme = _CURRENT_THEME_COLOR
-            alpha = 0.20 if _CURRENT_DARK else 0.13
-            self.setStyleSheet(
-                f"background-color: {_rgba(theme, alpha)}; border-radius: 6px;"
-            )
-        else:
-            self.setStyleSheet("background: transparent;")
+    def paintEvent(self, event) -> None:
+        painter = QPainter(self)
+        if self.underMouse():
+            hover = self.palette().color(QPalette.ColorRole.Highlight)
+            hover.setAlpha(25)
+            painter.fillRect(self.rect(), hover)
+        painter.setPen(self.palette().color(QPalette.ColorRole.Midlight))
+        painter.drawLine(_ROW_INSET, self.height() - 1, self.width() - _ROW_INSET, self.height() - 1)
 
     def _refresh_labels(self) -> None:
         """Update all labels from the current song data."""
         s = self._song
-        artist_str = f" — {s['artist']}" if s["artist"] else ""
-        self._title_label.setText(f"{s['title']}{artist_str}")
+        self._title_label.setText(s["title"])
+        self._title_label.setToolTip(s["title"])
+        self._artist_label.setText(s["artist"] or "—")
+        self._artist_label.setToolTip(s["artist"])
 
         has_lrc = bool(s.get("has_lrc"))
         if has_lrc and s.get("unfinished"):
-            self._lrc_label.setText("📝⚠")
+            self._lrc_label.setText("●")
             self._lrc_label.setToolTip(
                 "同名歌词最后一行时间戳为 0（或缺失），可能未完成"
             )
         else:
-            self._lrc_label.setText("📝" if has_lrc else "")
+            self._lrc_label.setText("●" if has_lrc else "")
             self._lrc_label.setToolTip("存在同名歌词文件")
         self._lrc_label.setVisible(has_lrc)
 
@@ -485,7 +524,6 @@ class _TreeBranch(QWidget):
     ) -> None:
         super().__init__(parent)
         self._node = node
-        self._depth = depth
         self._expanded = False
         self._branches: list[_TreeBranch] = []
         self._song_rows: list[_SongRow] = []
@@ -495,14 +533,15 @@ class _TreeBranch(QWidget):
         outer.setSpacing(0)
 
         total = node.total_song_count()
-        indent_px = depth * 20
-        arrow = "▶"
-        self._header_btn = QPushButton(
-            f"{arrow} 📁 {node.name}  ({total}首)"
-        )
-        self._header_btn.setObjectName("collapsibleHeader")
+        indent_px = min(depth, 5) * 12
+        self._header_btn = QPushButton(f"›  {node.name}  ·  {total} 首")
+        self._header_btn.setProperty("uiRole", "quiet")
+        self._header_btn.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        self._header_btn.setToolTip(node.full_path)
+        self._header_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._header_btn.setStyleSheet(
-            f"#collapsibleHeader {{ padding-left: {12 + indent_px}px; text-align: left; }}"
+            f"QPushButton {{ padding-left: {_ROW_INSET + indent_px}px;"
+            " text-align: left; font-weight: 600; }"
         )
         self._header_btn.clicked.connect(self._toggle)
         self._header_btn.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
@@ -510,9 +549,10 @@ class _TreeBranch(QWidget):
         outer.addWidget(self._header_btn)
 
         self._content = QWidget()
+        self._content.setProperty("uiRole", "toolbar")
         self._content.setVisible(False)
         self._content_layout = QVBoxLayout(self._content)
-        self._content_layout.setContentsMargins(0, 0, 0, 4)
+        self._content_layout.setContentsMargins(0, 0, 0, 0)
         self._content_layout.setSpacing(0)
 
         for child_node in sorted(node.children, key=lambda n: n.name.lower()):
@@ -544,15 +584,9 @@ class _TreeBranch(QWidget):
             return
         self._expanded = expanded
         self._content.setVisible(expanded)
-        arrow = "▼" if expanded else "▶"
+        arrow = "⌄" if expanded else "›"
         total = self._node.total_song_count()
-        indent_px = self._depth * 20
-        self._header_btn.setText(
-            f"{arrow} 📁 {self._node.name}  ({total}首)"
-        )
-        self._header_btn.setStyleSheet(
-            f"#collapsibleHeader {{ padding-left: {12 + indent_px}px; text-align: left; }}"
-        )
+        self._header_btn.setText(f"{arrow}  {self._node.name}  ·  {total} 首")
 
     def snapshot_expanded(self) -> dict[str, bool]:
         """Capture the current expansion state of this subtree."""
@@ -624,27 +658,46 @@ class PlaylistPage(QScrollArea):
         container = QWidget()
         self.setWidget(container)
         self._layout = QVBoxLayout(container)
-        self._layout.setContentsMargins(24, 16, 24, 16)
-        self._layout.setSpacing(12)
+        self._layout.setContentsMargins(24, 20, 24, 20)
+        self._layout.setSpacing(14)
 
-        toolbar = QHBoxLayout()
-        toolbar.setSpacing(8)
+        heading = QVBoxLayout()
+        heading.setSpacing(4)
+        title = QLabel("媒体库")
+        title.setProperty("uiRole", "pageTitle")
+        heading.addWidget(title)
+        subtitle = QLabel("按文件夹浏览本地音乐，搜索歌曲或筛选歌词进度。")
+        subtitle.setProperty("uiRole", "pageSubtitle")
+        subtitle.setWordWrap(True)
+        heading.addWidget(subtitle)
+        self._layout.addLayout(heading)
+
+        toolbar_frame = QFrame()
+        toolbar_frame.setProperty("uiRole", "toolbar")
+        toolbar = QHBoxLayout(toolbar_frame)
+        toolbar.setContentsMargins(0, 0, 0, 0)
+        toolbar.setSpacing(6)
 
         self._btn_select = QPushButton("选择文件夹")
+        self._btn_select.setProperty("uiRole", "primary")
         self._btn_select.clicked.connect(self._on_select_folder)
         toolbar.addWidget(self._btn_select)
 
         self._btn_rescan = QPushButton("重新扫描")
+        self._btn_rescan.setProperty("uiRole", "quiet")
         self._btn_rescan.clicked.connect(self._on_rescan)
         toolbar.addWidget(self._btn_rescan)
+        toolbar.addSpacing(8)
 
         self._btn_liked = QPushButton("♡ 喜欢")
+        self._btn_liked.setProperty("uiRole", "quiet")
         self._btn_liked.setCheckable(True)
         self._btn_liked.setToolTip("仅显示喜欢的歌曲")
         self._btn_liked.toggled.connect(self._on_liked_filter_toggled)
         toolbar.addWidget(self._btn_liked)
 
         self._btn_unfinished = QPushButton("⚠ 可能未完成")
+        self._btn_unfinished.setProperty("uiRole", "quiet")
         self._btn_unfinished.setCheckable(True)
         self._btn_unfinished.setToolTip(
             "仅显示最后一行歌词时间戳为 0（或没有时间戳）的歌曲，"
@@ -656,23 +709,51 @@ class PlaylistPage(QScrollArea):
         toolbar.addStretch()
 
         self._search_input = QLineEdit()
-        self._search_input.setPlaceholderText("搜索歌曲...")
+        self._search_input.setPlaceholderText("搜索歌名、歌手或专辑…")
         self._search_input.setClearButtonEnabled(True)
-        self._search_input.setFixedWidth(220)
+        self._search_input.setMinimumWidth(120)
+        self._search_input.setMaximumWidth(240)
         self._search_input.textChanged.connect(self._on_search_text_changed)
         toolbar.addWidget(self._search_input)
 
-        self._layout.addLayout(toolbar)
+        self._layout.addWidget(toolbar_frame)
 
-        self._content_layout = QVBoxLayout()
-        self._content_layout.setSpacing(2)
-        self._layout.addLayout(self._content_layout)
+        table = QFrame()
+        table.setObjectName("libraryTable")
+        table.setProperty("uiRole", "panel")
+        self._content_layout = QVBoxLayout(table)
+        self._content_layout.setContentsMargins(1, 1, 1, 6)
+        self._content_layout.setSpacing(0)
+        self._layout.addWidget(table)
+
+        columns = QHBoxLayout()
+        columns.setContentsMargins(_ROW_INSET, 10, _ROW_INSET, 10)
+        columns.setSpacing(_ROW_GAP)
+        for text, width, alignment in (
+            ("曲目 / 文件夹", None, Qt.AlignmentFlag.AlignLeft),
+            ("歌手", _ARTIST_WIDTH, Qt.AlignmentFlag.AlignLeft),
+            ("歌词", _LYRIC_WIDTH, Qt.AlignmentFlag.AlignHCenter),
+            ("时长", _DURATION_WIDTH, Qt.AlignmentFlag.AlignRight),
+            ("喜欢", _LIKE_WIDTH, Qt.AlignmentFlag.AlignHCenter),
+        ):
+            label = QLabel(text)
+            label.setProperty("uiRole", "pageSubtitle")
+            label.setAlignment(alignment | Qt.AlignmentFlag.AlignVCenter)
+            if width is not None:
+                label.setFixedWidth(width)
+            columns.addWidget(label, 1 if width is None else 0)
+        self._content_layout.addLayout(columns)
+
+        separator = QFrame()
+        separator.setFixedHeight(1)
+        separator.setStyleSheet("background: palette(midlight); border: none;")
+        self._content_layout.addWidget(separator)
 
         self._empty_label = QLabel(_EMPTY_HINT)
+        self._empty_label.setProperty("uiRole", "pageSubtitle")
         self._empty_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self._empty_label.setStyleSheet(
-            "font-size: 16px; color: gray; padding: 60px 0;"
-        )
+        self._empty_label.setWordWrap(True)
+        self._empty_label.setMinimumHeight(120)
         self._content_layout.addWidget(self._empty_label)
 
         self._layout.addStretch()

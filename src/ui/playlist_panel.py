@@ -35,7 +35,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from ..core.audio_manager import extract_embedded_cover_image
+from ..core.cover_art import read_cover_image
 from .content_stack import get_theme_colors
 
 if TYPE_CHECKING:
@@ -297,7 +297,7 @@ class _CoverLoader(QThread):
             if self._queue:
                 path = self._queue.pop(0)
                 self._mutex.unlock()
-                img = extract_embedded_cover_image(path)
+                img = read_cover_image(path)
                 if img is not None:
                     self.cover_loaded.emit(path, img)
             else:

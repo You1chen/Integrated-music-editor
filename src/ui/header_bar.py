@@ -5,6 +5,7 @@ from __future__ import annotations
 from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtWidgets import (
     QHBoxLayout,
+    QVBoxLayout,
     QLabel,
     QPushButton,
     QWidget,
@@ -23,15 +24,30 @@ class HeaderBar(QWidget):
         super().__init__(parent)
         self.setObjectName("headerBar")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        self.setFixedHeight(48)
+        self.setProperty("uiRole", "toolbar")
+        self.setAccessibleName("主导航")
+        self.setFixedHeight(60)
 
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(12, 0, 12, 0)
-        layout.setSpacing(4)
+        layout.setContentsMargins(20, 0, 16, 0)
+        layout.setSpacing(5)
 
+        mark = QLabel("♪")
+        mark.setObjectName("appMark")
+        mark.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        mark.setFixedSize(36, 36)
+        layout.addWidget(mark)
+        identity = QVBoxLayout()
+        identity.setContentsMargins(5, 0, 0, 0)
+        identity.setSpacing(0)
+        identity.setAlignment(Qt.AlignmentFlag.AlignVCenter)
         self.title_label = QLabel("集成歌曲编辑器")
         self.title_label.setObjectName("appTitle")
-        layout.addWidget(self.title_label)
+        caption = QLabel("MUSIC WORKSPACE")
+        caption.setObjectName("appCaption")
+        identity.addWidget(self.title_label)
+        identity.addWidget(caption)
+        layout.addLayout(identity)
 
         layout.addStretch()
 
@@ -49,6 +65,7 @@ class HeaderBar(QWidget):
             btn = QPushButton(label)
             btn.setObjectName("navTab")
             btn.setCheckable(True)
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
             btn.setFlat(True)
             btn.clicked.connect(lambda checked, r=route: self._on_tab_clicked(r))
             layout.addWidget(btn)
