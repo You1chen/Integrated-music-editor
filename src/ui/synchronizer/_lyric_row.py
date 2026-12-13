@@ -102,6 +102,7 @@ class _LyricRow(_RowFrame):
         self._selected = False
         self._multi_selected = False
         self._at_current = False
+        self._bookmarked = False
 
         self._style_key = None
         self.setMinimumHeight(42)
@@ -183,6 +184,7 @@ class _LyricRow(_RowFrame):
         self._selected = selected
         self._multi_selected = multi_selected
         self._at_current = at_current
+        self._bookmarked = getattr(self, "_bookmarked", False)
         self._fixed = fixed
         self._space_start = space_start
         self._space_end = space_end
@@ -420,6 +422,9 @@ class _LyricRow(_RowFrame):
 
     def _restyle(self) -> None:
         timed = self._line.time is not None
+        bookmark = "★" if getattr(self, "_bookmarked", False) else "☆"
+        self._time_btn.setAccessibleDescription(bookmark)
+        self._time_btn.setToolTip(("移除书签" if getattr(self, "_bookmarked", False) else "添加书签") + " · 双击编辑时间")
         key = (self._theme_color, self._is_dark, self._selected, self._multi_selected,
                self._at_current, timed)
         if key == self._style_key:

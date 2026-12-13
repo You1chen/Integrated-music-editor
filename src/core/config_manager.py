@@ -128,6 +128,23 @@ class ConfigManager:
     def set_sync_mode(self, mode: int) -> None:
         self.set_session("syncMode", mode)
 
+    def get_lyric_bookmarks(self, path: str) -> list[int]:
+        """Return saved bookmark indices for a lyric source."""
+        all_bookmarks = self._load_config().get("lyricBookmarks", {})
+        values = all_bookmarks.get(os.path.normcase(os.path.abspath(path)), [])
+        result = []
+        for value in values:
+            try:
+                result.append(int(value))
+            except (TypeError, ValueError):
+                continue
+        return result
+
+    def set_lyric_bookmarks(self, path: str, indices: set[int]) -> None:
+        all_bookmarks = self._load_config().setdefault("lyricBookmarks", {})
+        all_bookmarks[os.path.normcase(os.path.abspath(path))] = sorted(indices)
+        self._save_config()
+
     def get_select_index(self) -> int:
         return self.get_session("selectIndex", 0)
 

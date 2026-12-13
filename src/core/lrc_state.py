@@ -37,6 +37,7 @@ class LrcStateManager(QObject):
         self.next_time: float = float("-inf")
         self.next_index: int = 0
         self.select_index: int = 0
+        self.bookmarks: set[int] = set()
 
         self._format_options = FormatOptions()
 
@@ -60,6 +61,7 @@ class LrcStateManager(QObject):
             "next_time": self.next_time,
             "next_index": self.next_index,
             "select_index": self.select_index,
+            "bookmarks": set(self.bookmarks),
         }
 
     def _restore(self, snap: Dict[str, Any]) -> None:
@@ -69,6 +71,7 @@ class LrcStateManager(QObject):
         self.current_index = snap["current_index"]
         self.next_index = snap["next_index"]
         self.select_index = snap["select_index"]
+        self.bookmarks = set(snap.get("bookmarks", set()))
         self._notify_document_changed()
 
     def _push_undo(self) -> None:
@@ -99,6 +102,7 @@ class LrcStateManager(QObject):
         if new_document:
             self._undo_stack.clear()
             self._redo_stack.clear()
+            self.bookmarks.clear()
         new_select = guard(select, 0, max(0, len(state.lyric) - 1))
         if self.info == state.info and self.lyric == state.lyric:
             if self.select_index != new_select:
@@ -342,6 +346,25 @@ class LrcStateManager(QObject):
         else:
             self.info[name] = value
         self._notify_document_changed()
+
+    def toggle_bookmark(self, index: int | None = None) -> bool:
+        """Toggle a bookmark and return its new state."""
+        index = self.select_index if index is None else index
+        if not 0 <= index < len(self.lyric):
+            return False
+        self._push_undo()
+        if index in self.bookmarks:
+            self.bookmarks.remove(index)
+            state = False
+        else:
+            self.bookmarks.add(index)
+            state = True
+        self.state_changed.emit()
+        return state
+
+    def set_bookmarks(self, indices: set[int]) -> None:
+        self.bookmarks = {i for i in indices if 0 <= i < len(self.lyric)}
+        self.state_changed.emit()
 
     def select(self, selector_fn: Callable[[int], int]) -> None:
         """Change the selected line index via *selector_fn*."""

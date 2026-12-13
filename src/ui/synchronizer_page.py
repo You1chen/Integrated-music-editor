@@ -18,6 +18,7 @@ from PyQt6.QtWidgets import (
     QInputDialog,
     QLabel,
     QLineEdit,
+    QMenu,
     QMessageBox,
     QPlainTextEdit,
     QPushButton,
@@ -128,6 +129,7 @@ class SynchronizerPage(QWidget):
         self._mw.lrc_state.state_changed.connect(self._refresh_rows)
         self._mw.lrc_state.format_changed.connect(self._refresh_rows)
         self._mw.lyric_document_replaced.connect(self._on_document_replaced)
+        self._load_bookmarks()
 
         theme_events.changed.connect(self._refresh_rows)
 
@@ -1044,8 +1046,11 @@ class SynchronizerPage(QWidget):
             is_dark=is_dark,
             parent=self._rows_container,
         )
+        row._bookmarked = i in self._mw.lrc_state.bookmarks
         row.seek_requested.connect(self._on_seek)
         row.timestamp_clicked.connect(self._on_timestamp_clicked)
+        row.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        row.customContextMenuRequested.connect(lambda pos, idx=i: self._bookmark_menu(idx, pos, row))
         row.edit_requested.connect(self._on_edit_timestamp)
         row.edit_lyric_requested.connect(self._on_edit_lyric)
         row.split_lyric_requested.connect(self._on_split_lyric)
@@ -1243,6 +1248,29 @@ class SynchronizerPage(QWidget):
         """Choose the offset reference row when a selected timestamp is clicked."""
         if index in self._multi_selected:
             self._timestamp_group_anchor = index
+
+    def _bookmark_menu(self, index: int, position, row) -> None:
+        menu = QMenu(row)
+        toggle = menu.addAction("移除书签" if index in self._mw.lrc_state.bookmarks else "添加书签")
+        jump = menu.addAction("跳转到书签")
+        action = menu.exec(row.mapToGlobal(position))
+        if action is toggle:
+            state = self._mw.lrc_state
+            state.toggle_bookmark(index)
+            if 0 <= index < len(self._rows):
+                self._rows[index]._bookmarked = index in state.bookmarks
+                self._rows[index]._restyle()
+            self._mw.config.set_lyric_bookmarks(self._mw.lyric_source_path, state.bookmarks)
+        elif action is jump:
+            self._jump_to_bookmark(index)
+
+    def _jump_to_bookmark(self, index: int) -> None:
+        if index in self._mw.lrc_state.bookmarks:
+            self._mw.lrc_state.select(lambda _: index)
+            self._scroll_to_row(index)
+            line = self._mw.lrc_state.lyric[index]
+            if line.time is not None:
+                self._on_seek(line.time)
 
     def _on_seek(self, time: float) -> None:
         """Seek without dropping an active audio output pipeline."""
@@ -1500,6 +1528,10 @@ class SynchronizerPage(QWidget):
         if self._lyric_input.toPlainText().strip():
             self._on_lyric_input_submit()
 
+    def _load_bookmarks(self) -> None:
+        path = self._mw.lyric_source_path
+        self._mw.lrc_state.set_bookmarks(set(self._mw.config.get_lyric_bookmarks(path)) if path else set())
+
     def _on_document_replaced(self) -> None:
         self._multi_selected.clear()
         self._timestamp_group_anchor = None
@@ -1507,6 +1539,7 @@ class SynchronizerPage(QWidget):
         self._lyric_input.clear()
         self._input_was_playing = None
         self._trans_was_playing = None
+        self._load_bookmarks()
         self._btn_translate.setChecked(False)
         self._on_translate_toggle()
         self._pending_row_scroll = self._mw.lrc_state.select_index
