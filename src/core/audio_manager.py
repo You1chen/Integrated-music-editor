@@ -95,7 +95,9 @@ class AudioManager(QObject):
         self._output = QAudioOutput()
         self._player.setAudioOutput(self._output)
         # Position/playback state to restore after a deliberate decoder reload.
-        self._pending_resume: tuple[float, bool] | None = None
+        self._pending_resume: tuple[str, float, bool] | None = None
+        # A seek requested before the current media finished loading.
+        self._pending_seek: tuple[str, float] | None = None
         self._ready_notified = False
 
         self._timer = QTimer()
@@ -155,9 +157,11 @@ class AudioManager(QObject):
 
     @current_time.setter
     def current_time(self, time: float) -> None:
-        """Seek to position in seconds."""
+        """Seek to position in seconds; defer until the media is loaded."""
         if self._player.duration() > 0:
             self._player.setPosition(int(time * 1000))
+        elif self.src:
+            self._pending_seek = (self.src, time)
 
     @property
     def volume(self) -> float:
@@ -236,8 +240,13 @@ class AudioManager(QObject):
         if source == self._player.source():
             position = self.current_time
             playing = not self.paused
-            self._pending_resume = (position, playing)
+            self._pending_resume = (source.toString(), position, playing)
             self._player.setSource(QUrl())
+        else:
+            # A pending seek/resume belongs to the previous track; applying it
+            # to the newly loaded song would shift its whole timeline.
+            self._pending_resume = None
+            self._pending_seek = None
         self._ready_notified = False
         self._player.setSource(source)
         return True
@@ -296,12 +305,18 @@ class AudioManager(QObject):
             if not self._ready_notified:
                 self._ready_notified = True
                 self.media_loaded.emit()
+                if self._pending_seek is not None:
+                    url, seconds = self._pending_seek
+                    self._pending_seek = None
+                    if url == self.src:
+                        self._player.setPosition(int(seconds * 1000))
                 if self._pending_resume is not None:
-                    position, playing = self._pending_resume
+                    url, position, playing = self._pending_resume
                     self._pending_resume = None
-                    self.current_time = position
-                    if playing:
-                        self._player.play()
+                    if url == self.src:
+                        self._player.setPosition(int(position * 1000))
+                        if playing:
+                            self._player.play()
         elif status == QMediaPlayer.MediaStatus.EndOfMedia:
             self.media_ended.emit()
 
@@ -327,4 +342,6 @@ class AudioManager(QObject):
             QMediaPlayer.Error.AccessDeniedError: "音频访问被拒绝",
         }
         msg = error_messages.get(error, error_string or "未知音频错误")
+        self._pending_resume = None
+        self._pending_seek = None
         self.error_occurred.emit(msg)

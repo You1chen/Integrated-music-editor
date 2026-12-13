@@ -1532,6 +1532,10 @@ class SynchronizerPage(QWidget):
                 self._append_target_index = state.select_index
                 self.setFocus()
                 self._pending_row_scroll = state.select_index
+                # Jump to the split line so its timestamp can be aligned by ear.
+                split_time = state.lyric[state.select_index].time
+                if split_time is not None and self._mw.audio_manager.duration > 0:
+                    self._on_seek(split_time)
 
     def _on_append_lyric(self, index: int) -> None:
         """Append an empty line after the selected row at the current audio position."""
