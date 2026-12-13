@@ -18,7 +18,6 @@ from PyQt6.QtWidgets import (
     QInputDialog,
     QLabel,
     QLineEdit,
-    QMenu,
     QMessageBox,
     QPlainTextEdit,
     QPushButton,
@@ -1049,8 +1048,8 @@ class SynchronizerPage(QWidget):
         row._bookmarked = i in self._mw.lrc_state.bookmarks
         row.seek_requested.connect(self._on_seek)
         row.timestamp_clicked.connect(self._on_timestamp_clicked)
-        row.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
-        row.customContextMenuRequested.connect(lambda pos, idx=i: self._bookmark_menu(idx, pos, row))
+        row.bookmark_toggled.connect(self._on_bookmark_toggled)
+        row.bookmark_jump.connect(self._jump_to_bookmark)
         row.edit_requested.connect(self._on_edit_timestamp)
         row.edit_lyric_requested.connect(self._on_edit_lyric)
         row.split_lyric_requested.connect(self._on_split_lyric)
@@ -1137,6 +1136,7 @@ class SynchronizerPage(QWidget):
                 sync_mode == SyncMode.HIGHLIGHT and i == state.current_index
             )
             multi_sel = i in self._multi_selected
+            row._bookmarked = i in state.bookmarks
             row.update_state(
                 line=line,
                 selected=selected,
@@ -1249,28 +1249,36 @@ class SynchronizerPage(QWidget):
         if index in self._multi_selected:
             self._timestamp_group_anchor = index
 
-    def _bookmark_menu(self, index: int, position, row) -> None:
-        menu = QMenu(row)
-        toggle = menu.addAction("移除书签" if index in self._mw.lrc_state.bookmarks else "添加书签")
-        jump = menu.addAction("跳转到书签")
-        action = menu.exec(row.mapToGlobal(position))
-        if action is toggle:
-            state = self._mw.lrc_state
-            state.toggle_bookmark(index)
-            if 0 <= index < len(self._rows):
-                self._rows[index]._bookmarked = index in state.bookmarks
-                self._rows[index]._restyle()
-            self._mw.config.set_lyric_bookmarks(self._mw.lyric_source_path, state.bookmarks)
-        elif action is jump:
-            self._jump_to_bookmark(index)
+    def _on_bookmark_toggled(self, index: int) -> None:
+        state = self._mw.lrc_state
+        if not 0 <= index < len(state.lyric):
+            return
+        state.toggle_bookmark(index)
+        if 0 <= index < len(self._rows):
+            self._rows[index]._bookmarked = index in state.bookmarks
+            self._rows[index].update_state(
+                line=state.lyric[index],
+                selected=index == state.select_index,
+                at_current=self._rows[index]._at_current,
+                fixed=self._mw.config.get_preferences().get("fixed", 3),
+                space_start=self._mw.config.get_preferences().get("spaceStart", 1),
+                space_end=self._mw.config.get_preferences().get("spaceEnd", 0),
+                theme_color=self._mw.config.get_preferences().get("themeColor", "#f58ea8"),
+                is_dark=is_dark_theme(),
+                multi_selected=index in self._multi_selected,
+            )
+        self._mw.config.set_lyric_bookmarks(self._mw.lyric_source_path, state.bookmarks)
 
     def _jump_to_bookmark(self, index: int) -> None:
-        if index in self._mw.lrc_state.bookmarks:
-            self._mw.lrc_state.select(lambda _: index)
-            self._scroll_to_row(index)
-            line = self._mw.lrc_state.lyric[index]
-            if line.time is not None:
-                self._on_seek(line.time)
+        """Scroll to a bookmarked line without touching playback."""
+        state = self._mw.lrc_state
+        if index not in state.bookmarks or not 0 <= index < len(state.lyric):
+            return
+        self._multi_selected.clear()
+        state.select(lambda _: index)
+        self._append_target_index = index
+        self._scroll_to_row(index)
+        self.setFocus()
 
     def _on_seek(self, time: float) -> None:
         """Seek without dropping an active audio output pipeline."""

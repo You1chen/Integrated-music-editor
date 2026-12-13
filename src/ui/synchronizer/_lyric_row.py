@@ -79,6 +79,8 @@ class _LyricRow(_RowFrame):
 
     lyric_text_changed = pyqtSignal(int, str)
     lyric_split_done = pyqtSignal(int, str, list)
+    bookmark_toggled = pyqtSignal(int)
+    bookmark_jump = pyqtSignal(int)
 
     def __init__(
         self,
@@ -193,9 +195,9 @@ class _LyricRow(_RowFrame):
 
         if line.time is not None:
             tag = convert_time_to_tag(line.time, fixed)
-            self._time_btn.setText(tag)
+            self._time_btn.setText(("★ " if self._bookmarked else "") + tag)
         else:
-            self._time_btn.setText("[--:--.---]")
+            self._time_btn.setText(("[★ " if self._bookmarked else "") + "[--:--.---]")
 
         if self._display_stack.currentIndex() == 0:
             # Keep LRC tag spacing out of the bilingual text column.
@@ -422,9 +424,10 @@ class _LyricRow(_RowFrame):
 
     def _restyle(self) -> None:
         timed = self._line.time is not None
-        bookmark = "★" if getattr(self, "_bookmarked", False) else "☆"
-        self._time_btn.setAccessibleDescription(bookmark)
-        self._time_btn.setToolTip(("移除书签" if getattr(self, "_bookmarked", False) else "添加书签") + " · 双击编辑时间")
+        self._time_btn.setToolTip(
+            ("已加书签 · " if self._bookmarked else "")
+            + "单击跳转 · 双击编辑时间 · 右键更多操作"
+        )
         key = (self._theme_color, self._is_dark, self._selected, self._multi_selected,
                self._at_current, timed)
         if key == self._style_key:
@@ -494,6 +497,12 @@ class _LyricRow(_RowFrame):
         split_action = menu.addAction("✂️ 拆分")
         append_action = menu.addAction("📝 追加 (Ctrl+右键)")
         menu.addSeparator()
+        bookmark_action = menu.addAction(
+            "★ 移除书签" if self._bookmarked else "☆ 添加书签"
+        )
+        jump_action = menu.addAction("→ 跳转到书签")
+        jump_action.setEnabled(self._bookmarked)
+        menu.addSeparator()
         delete_action = menu.addAction("🗑️ 删除 (Delete)")
         merge_action = menu.addAction("🔗 合并 (Ctrl+H)")
 
@@ -505,6 +514,12 @@ class _LyricRow(_RowFrame):
         )
         append_action.triggered.connect(
             lambda: self.append_requested.emit(self._index)
+        )
+        bookmark_action.triggered.connect(
+            lambda: self.bookmark_toggled.emit(self._index)
+        )
+        jump_action.triggered.connect(
+            lambda: self.bookmark_jump.emit(self._index)
         )
         delete_action.triggered.connect(
             lambda: self.delete_requested.emit()
