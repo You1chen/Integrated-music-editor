@@ -992,11 +992,22 @@ class MetaEditorPage(QScrollArea):
             self._refresh()
             self._mw.toast_overlay.show_toast("warning", "请确认最新的元信息后再保存")
             return
+        audio = self._mw.audio_manager
+        current = audio.local_path
+        released = None
+        if current and os.path.normcase(os.path.abspath(current)) == os.path.normcase(os.path.abspath(path)):
+            # The decoder must let go of the file before it is rewritten, and
+            # re-read it afterwards, or every later seek is shifted by the tag size.
+            released = audio.release_current_source()
         try:
-            if not self._save_to_audio(path):
-                return
+            saved = self._save_to_audio(path)
         except Exception as error:
             self._mw.toast_overlay.show_toast("warning", f"元信息保存失败：{error}")
+            saved = False
+        finally:
+            if released is not None:
+                audio.reload_after_file_change(*released)
+        if not saved:
             return
 
         self._mw.audio_manager.notify_file_metadata_changed(path)

@@ -374,7 +374,19 @@ class SongInfoDialog(QDialog):
         if not os.path.isfile(self._path):
             self._mw.toast_overlay.show_toast("warning", "音频文件不存在")
             return
-        if _write_tags(self._path, values):
+        audio = self._mw.audio_manager
+        current = audio.local_path
+        released = None
+        if current and os.path.normcase(os.path.abspath(current)) == os.path.normcase(
+            os.path.abspath(self._path)
+        ):
+            released = audio.release_current_source()
+        try:
+            saved = _write_tags(self._path, values)
+        finally:
+            if released is not None:
+                audio.reload_after_file_change(*released)
+        if saved:
             self._mw.toast_overlay.show_toast("success", "元信息已保存")
             self._mw.audio_manager.notify_file_metadata_changed(self._path)
             self._refresh_playlist()

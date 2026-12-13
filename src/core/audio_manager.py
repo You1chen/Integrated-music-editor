@@ -284,6 +284,15 @@ class AudioManager(QObject):
         self._player.setSource(source)
         return True
 
+    def release_current_source(self) -> tuple[str, float, bool]:
+        """Detach the player from its file so the file can be rewritten safely."""
+        url = self.src
+        position = self.current_time
+        playing = not self.paused
+        self._player.stop()
+        self._player.setSource(QUrl())
+        return url, position, playing
+
     def rebind_audio_output(self) -> str:
         """Re-attach the player to the current default output device.
 
@@ -320,6 +329,22 @@ class AudioManager(QObject):
         if default.isNull() or current.id() == default.id():
             return
         self.rebind_audio_output()
+
+    def reload_after_file_change(self, url: str, position: float, playing: bool) -> bool:
+        """Reopen a file that was rewritten on disk, restoring its position.
+
+        Rewriting tags or artwork changes the file layout under the open handle,
+        so the decoder must re-read it; otherwise every seek lands at a fixed
+        offset until the source is reloaded by hand.
+        """
+        if not url:
+            return False
+        self._cancel_timestamp_seek()
+        self._pending_resume = (url, position, playing)
+        self._ready_notified = False
+        self._player.setSource(QUrl())
+        self._player.setSource(QUrl(url))
+        return True
 
     def notify_file_metadata_changed(self, path: str) -> None:
         """Refresh current-track consumers after a successful tag write."""
