@@ -28,9 +28,8 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from ..core.lrc_parser import parse as parse_lrc
-
 if TYPE_CHECKING:
+    from ..core.config_manager import ConfigManager
     from .main_window import MainWindow
 
 
@@ -89,7 +88,6 @@ class _ScanWorker(QThread):
                         song = dict(cached)
                         stem = os.path.splitext(full_path)[0]
                         song["has_lrc"] = os.path.isfile(stem + ".lrc")
-                        song["unfinished"] = lrc_maybe_unfinished(stem + ".lrc")
                         songs.append(song)
                         seen.add(key)
                         continue
@@ -171,7 +169,6 @@ class _ScanWorker(QThread):
                         "comment": comment,
                         "duration": duration,
                         "has_lrc": has_lrc,
-                        "unfinished": lrc_maybe_unfinished(stem + ".lrc"),
                         "liked": False,
                         "mtime_ns": st.st_mtime_ns,
                         "size": st.st_size,
@@ -197,43 +194,19 @@ def _norm_path(p: str) -> str:
     return os.path.normcase(os.path.normpath(p))
 
 
-_ZERO_TIME_EPS = 0.0005
 _EMPTY_HINT = "请选择一个音乐文件夹开始扫描"
 
 
-def lrc_maybe_unfinished(lrc_path: str) -> bool:
-    """Return True when the LRC's last lyric line is stamped at 0s or has no stamp.
-
-    Rows and folders only insert new lines with a zero (or inherited) timestamp,
-    so a tail of ``[00:00.000]`` lines — or trailing lines without any time tag —
-    means the synchronization stopped somewhere in the middle.
-    """
-    try:
-        with open(lrc_path, "r", encoding="utf-8", errors="replace") as f:
-            text = f.read()
-    except OSError:
-        return False
-
-    for line in reversed(parse_lrc(text).lyric):
-        if not line.text.strip():
-            continue
-        return line.time is None or line.time < _ZERO_TIME_EPS
-    return False
-
-
-def song_maybe_unfinished(song: dict) -> bool:
-    """Judge a playlist entry by its same-stem ``.lrc`` file."""
-    path = song.get("path") or ""
-    if not path:
-        return False
-    return lrc_maybe_unfinished(os.path.splitext(path)[0] + ".lrc")
-
-
-def _ensure_unfinished_flags(songs: list[dict]) -> None:
-    """Backfill ``unfinished`` for caches written before the flag existed."""
+def _recompute_unfinished_flags(songs: list[dict], config: ConfigManager) -> bool:
+    """Recompute flags from same-stem LRC bookmarks, ignoring cached values."""
+    changed = False
     for song in songs:
-        if "unfinished" not in song:
-            song["unfinished"] = song_maybe_unfinished(song)
+        path = song.get("path")
+        flag = bool(path and config.has_lyric_bookmarks(os.path.splitext(path)[0] + ".lrc"))
+        if song.get("unfinished") != flag:
+            changed = True
+        song["unfinished"] = flag
+    return changed
 
 
 def _first(lst) -> str:
@@ -464,7 +437,7 @@ class _SongRow(QWidget):
         if has_lrc and s.get("unfinished"):
             self._lrc_label.setText("●")
             self._lrc_label.setToolTip(
-                "同名歌词最后一行时间戳为 0（或缺失），可能未完成"
+                "同名歌词有手动或自动书签，可能未完成"
             )
         else:
             self._lrc_label.setText("●" if has_lrc else "")
@@ -689,8 +662,7 @@ class PlaylistPage(QScrollArea):
         self._btn_unfinished.setProperty("uiRole", "quiet")
         self._btn_unfinished.setCheckable(True)
         self._btn_unfinished.setToolTip(
-            "仅显示最后一行歌词时间戳为 0（或没有时间戳）的歌曲，"
-            "常见于只打了一部分轴的文件"
+            "仅显示同名歌词存在手动或自动书签的歌曲"
         )
         self._btn_unfinished.toggled.connect(self._on_unfinished_filter_toggled)
         toolbar.addWidget(self._btn_unfinished)
@@ -755,7 +727,7 @@ class PlaylistPage(QScrollArea):
         songs = cache.get("songs", [])
         self._root_dir = _migrate_root_dir(cache)
         if songs and self._root_dir and os.path.isdir(self._root_dir):
-            _ensure_unfinished_flags(songs)
+            _recompute_unfinished_flags(songs, self._mw.config)
             self._all_songs = songs
             self._rebuild_ui()
         else:
@@ -808,6 +780,8 @@ class PlaylistPage(QScrollArea):
             if s["path"] in old_liked:
                 s["liked"] = True
 
+        # Bookmarks belong to the UI thread, not the metadata scan worker.
+        _recompute_unfinished_flags(songs, self._mw.config)
         cache = {
             "root_dir": self._root_dir,
             "scanned_at": datetime.now().isoformat(timespec="seconds"),
@@ -939,14 +913,8 @@ class PlaylistPage(QScrollArea):
         self._on_song_clicked(path)
 
     def refresh_unfinished_flags(self) -> int:
-        """Re-check every song's ``.lrc`` and return the possibly-unfinished count."""
-        changed = False
-        for song in self._all_songs:
-            flag = song_maybe_unfinished(song)
-            if song.get("unfinished") != flag:
-                song["unfinished"] = flag
-                changed = True
-        if changed:
+        """Refresh bookmark flags, rows and filters without rescanning the library."""
+        if _recompute_unfinished_flags(self._all_songs, self._mw.config):
             for branch in self._branches:
                 for row in branch.collect_rows():
                     row.update_song(row._song)
@@ -955,7 +923,7 @@ class PlaylistPage(QScrollArea):
         return self._unfinished_count()
 
     def get_unfinished_songs(self, refresh: bool = True) -> list[dict]:
-        """Return songs whose lyrics look unfinished, re-checking files first."""
+        """Return songs whose same-stem LRC paths have bookmarks."""
         if refresh:
             self.refresh_unfinished_flags()
         return [dict(s) for s in self._all_songs if s.get("unfinished")]
@@ -1081,9 +1049,9 @@ class PlaylistPage(QScrollArea):
         except Exception:
             pass
 
-        stem = os.path.splitext(actual)[0]
-        has_lrc = os.path.isfile(stem + ".lrc")
-        unfinished = lrc_maybe_unfinished(stem + ".lrc")
+        lrc_path = os.path.splitext(actual)[0] + ".lrc"
+        has_lrc = os.path.isfile(lrc_path)
+        unfinished = self._mw.config.has_lyric_bookmarks(lrc_path)
 
         try:
             st = os.stat(actual)
@@ -1172,7 +1140,7 @@ class PlaylistPage(QScrollArea):
         self._do_apply_filter()
 
     def _on_unfinished_filter_toggled(self, checked: bool) -> None:
-        """Toggle the「可能未完成」filter, re-checking the .lrc files first."""
+        """Toggle the「可能未完成」filter, refreshing bookmark flags first."""
         self._show_unfinished_only = checked
         self.refresh_unfinished_flags()
 
@@ -1226,7 +1194,7 @@ class PlaylistPage(QScrollArea):
         cache = self._mw.config.get_playlist_cache()
         songs = cache.get("songs", [])
         if songs and not self._all_songs:
-            _ensure_unfinished_flags(songs)
+            _recompute_unfinished_flags(songs, self._mw.config)
             self._all_songs = songs
             self._root_dir = _migrate_root_dir(cache)
             self._rebuild_ui()

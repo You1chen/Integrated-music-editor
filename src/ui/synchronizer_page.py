@@ -180,7 +180,7 @@ class SynchronizerPage(QWidget):
 
         self._btn_unfinished = QPushButton("可能未完成")
         self._btn_unfinished.setToolTip(
-            "列出媒体库里最后一行歌词时间戳为 0（或没有时间戳）的歌曲，"
+            "列出同名歌词仍留有书签或编辑检查点、可能尚未打完轴的歌曲，"
             "选中即载入继续打轴"
         )
         self._btn_unfinished.clicked.connect(self._on_show_unfinished)
@@ -582,7 +582,7 @@ class SynchronizerPage(QWidget):
             QMessageBox.warning(self, "错误", msg)
 
     def _on_show_unfinished(self) -> None:
-        """List lyrics whose last line is stamped at 0 and load the picked song."""
+        """List lyric files that still carry an editing checkpoint."""
         from ..core.constants import PageRoute
 
         page = self._mw.content_stack._pages.get(PageRoute.PLAYLIST)
@@ -620,7 +620,7 @@ class SynchronizerPage(QWidget):
         dlg_layout.setSpacing(10)
 
         head = QLabel(
-            f"共 {len(songs)} 首歌词的最后一行时间戳为 0（或没有时间戳），"
+            f"共 {len(songs)} 首歌词还留有书签或编辑检查点，"
             "可能只打了一部分轴"
         )
         head.setWordWrap(True)
@@ -1160,6 +1160,7 @@ class SynchronizerPage(QWidget):
                     line=line, theme_color=theme_color, is_dark=is_dark,
                     selected=selected, multi_selected=multi_sel, at_current=at_current,
                 )
+        self._sync_bookmark_button()
 
     def _get_sync_time(self) -> float:
         """Return current audio time minus the reaction-time offset."""
@@ -1289,7 +1290,7 @@ class SynchronizerPage(QWidget):
                 multi_selected=index in self._multi_selected,
             )
         self._mw.config.set_lyric_bookmarks(self._mw.lyric_source_path, state.bookmarks)
-        self._btn_bookmarks.setText(f"书签 ({len(state.bookmarks)})" if state.bookmarks else "书签")
+        self._sync_bookmark_button()
 
     def _jump_to_bookmark(self, index: int) -> None:
         """Scroll to a bookmarked line without touching playback."""
@@ -1558,12 +1559,23 @@ class SynchronizerPage(QWidget):
         if self._lyric_input.toPlainText().strip():
             self._on_lyric_input_submit()
 
+    def refresh_bookmark_state(self) -> None:
+        """Refresh the toolbar counter and star markers from the current state."""
+        self._sync_bookmark_button()
+        self._refresh_rows()
+
+    def _sync_bookmark_button(self) -> None:
+        if not hasattr(self, "_btn_bookmarks"):
+            return
+        count = len(self._mw.lrc_state.bookmarks)
+        text = f"书签 ({count})" if count else "书签"
+        if self._btn_bookmarks.text() != text:
+            self._btn_bookmarks.setText(text)
+
     def _load_bookmarks(self) -> None:
         path = self._mw.lyric_source_path
         self._mw.lrc_state.set_bookmarks(set(self._mw.config.get_lyric_bookmarks(path)) if path else set())
-        if hasattr(self, "_btn_bookmarks"):
-            count = len(self._mw.lrc_state.bookmarks)
-            self._btn_bookmarks.setText(f"书签 ({count})" if count else "书签")
+        self._sync_bookmark_button()
 
     def _on_document_replaced(self) -> None:
         self._multi_selected.clear()

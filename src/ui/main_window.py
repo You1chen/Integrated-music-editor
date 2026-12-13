@@ -396,8 +396,28 @@ class MainWindow(QMainWindow):
         self._commit_lyric_inputs()
         return self._write_current_lyric()
 
+    def _automatic_checkpoint(self) -> None:
+        """Bookmark the row the user stopped at before leaving this lyric file.
+
+        This mirrors the save checkpoint: it is only useful while the last line
+        is still unfinished, so the final row is deliberately skipped.
+        """
+        state = self.lrc_state
+        path = self._lyric_source_path
+        index = state.select_index
+        if not path or not 0 <= index < len(state.lyric) - 1:
+            return
+        if index in state.bookmarks:
+            return
+        state.set_bookmarks(state.bookmarks | {index})
+        self.config.set_lyric_bookmarks(path, state.bookmarks)
+        sync = self.content_stack._pages.get(PageRoute.SYNCHRONIZER)
+        if sync is not None:
+            sync.refresh_bookmark_state()
+
     def persist_lyric_before_replace(self) -> bool:
         self._commit_lyric_inputs()
+        self._automatic_checkpoint()
         text = self.lrc_state.stringify(self._format_options)
         if text != self._saved_lyric_text:
             ok, message = self._write_current_lyric()

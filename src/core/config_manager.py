@@ -141,9 +141,19 @@ class ConfigManager:
         return result
 
     def set_lyric_bookmarks(self, path: str, indices: set[int]) -> None:
+        if not path:
+            return
         all_bookmarks = self._load_config().setdefault("lyricBookmarks", {})
-        all_bookmarks[os.path.normcase(os.path.abspath(path))] = sorted(indices)
+        key = os.path.normcase(os.path.abspath(path))
+        if indices:
+            all_bookmarks[key] = sorted(indices)
+        else:
+            all_bookmarks.pop(key, None)
         self._save_config()
+
+    def has_lyric_bookmarks(self, path: str) -> bool:
+        """Whether this lyric file carries any bookmark or saved checkpoint."""
+        return bool(path and self.get_lyric_bookmarks(path))
 
     def get_select_index(self) -> int:
         return self.get_session("selectIndex", 0)

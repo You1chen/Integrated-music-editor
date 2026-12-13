@@ -363,8 +363,10 @@ class LrcStateManager(QObject):
         return state
 
     def set_bookmarks(self, indices: set[int]) -> None:
-        self.bookmarks = {i for i in indices if 0 <= i < len(self.lyric)}
-        self.state_changed.emit()
+        new_bookmarks = {i for i in indices if 0 <= i < len(self.lyric)}
+        if new_bookmarks != self.bookmarks:
+            self.bookmarks = new_bookmarks
+            self.state_changed.emit()
 
     def select(self, selector_fn: Callable[[int], int]) -> None:
         """Change the selected line index via *selector_fn*."""
