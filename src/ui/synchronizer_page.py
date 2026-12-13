@@ -645,15 +645,50 @@ class SynchronizerPage(QWidget):
             QDialogButtonBox.StandardButton.Ok
             | QDialogButtonBox.StandardButton.Cancel
         )
-        buttons.button(QDialogButtonBox.StandardButton.Ok).setText("载入")
+        load_button = buttons.button(QDialogButtonBox.StandardButton.Ok)
+        load_button.setText("载入")
+        remove_button = buttons.addButton("移除条目…", QDialogButtonBox.ButtonRole.ActionRole)
         buttons.button(QDialogButtonBox.StandardButton.Cancel).setText("取消")
         buttons.accepted.connect(dialog.accept)
         buttons.rejected.connect(dialog.reject)
         dlg_layout.addWidget(buttons)
 
+        def refresh_selection() -> None:
+            selected = listing.currentItem() is not None
+            load_button.setEnabled(selected)
+            remove_button.setEnabled(selected)
+            count = listing.count()
+            head.setText(f"共 {count} 首歌词留有书签" if count else "没有可能未完成的歌词")
+
+        def remove_selected() -> None:
+            item = listing.currentItem()
+            if item is None:
+                return
+            path = item.data(Qt.ItemDataRole.UserRole)
+            if not path:
+                return
+            answer = QMessageBox.question(
+                dialog, "移除条目",
+                f"移除「{item.text()}」并清除该歌词的全部书签？\n不会删除音频或歌词文件。",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                return
+            try:
+                self._mw.remove_lyric_bookmarks(os.path.splitext(path)[0] + ".lrc")
+            except OSError as error:
+                QMessageBox.warning(dialog, "移除失败", f"无法保存书签：{error}")
+                return
+            listing.takeItem(listing.row(item))
+            refresh_selection()
+
+        listing.currentItemChanged.connect(refresh_selection)
+        remove_button.clicked.connect(remove_selected)
         listing.itemDoubleClicked.connect(lambda _item: dialog.accept())
         if listing.count() > 0:
             listing.setCurrentRow(0)
+        refresh_selection()
 
         was_playing = self._pause_for_edit()
         accepted = dialog.exec() == QDialog.DialogCode.Accepted

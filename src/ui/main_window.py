@@ -60,6 +60,7 @@ class MainWindow(QMainWindow):
         self._closing = False
         self._restoring_draft = False
         self._lyric_source_path = ""
+        self._dismissed_checkpoint_row: int | None = None
         self._saved_lyric_text = ""
 
         self._pending_theme: dict | None = None
@@ -396,18 +397,28 @@ class MainWindow(QMainWindow):
         self._commit_lyric_inputs()
         return self._write_current_lyric()
 
-    def _automatic_checkpoint(self) -> None:
-        """Bookmark the row the user stopped at before leaving this lyric file.
+    def remove_lyric_bookmarks(self, path: str) -> None:
+        """Clear a file's bookmarks and sync the open document when it matches."""
+        self.config.set_lyric_bookmarks(path, set())
+        current = self._lyric_source_path
+        if current and os.path.normcase(os.path.abspath(current)) == os.path.normcase(os.path.abspath(path)):
+            self._dismissed_checkpoint_row = self.lrc_state.select_index
+            self.lrc_state.set_bookmarks(set())
+            sync = self.content_stack._pages.get(PageRoute.SYNCHRONIZER)
+            if sync is not None:
+                sync.refresh_bookmark_state()
+        playlist = self.content_stack._pages.get(PageRoute.PLAYLIST)
+        if playlist is not None:
+            playlist.refresh_unfinished_flags()
 
-        This mirrors the save checkpoint: it is only useful while the last line
-        is still unfinished, so the final row is deliberately skipped.
-        """
+    def _automatic_checkpoint(self) -> None:
+        """Bookmark an intermediate row before leaving this lyric file."""
         state = self.lrc_state
         path = self._lyric_source_path
         index = state.select_index
-        if not path or not 0 <= index < len(state.lyric) - 1:
+        if not path or not 0 < index < len(state.lyric) - 1:
             return
-        if index in state.bookmarks:
+        if index in state.bookmarks or index == self._dismissed_checkpoint_row:
             return
         state.set_bookmarks(state.bookmarks | {index})
         self.config.set_lyric_bookmarks(path, state.bookmarks)
@@ -439,6 +450,7 @@ class MainWindow(QMainWindow):
 
     def adopt_lyric_document(self, text: str, path: str = "") -> None:
         self._lyric_source_path = path
+        self._dismissed_checkpoint_row = None
         self.lrc_state.init_from_text(text, self._trim_options, new_document=True)
         self._saved_lyric_text = self.lrc_state.stringify(self._format_options)
         if not self._restoring_draft:
