@@ -1245,10 +1245,14 @@ class SynchronizerPage(QWidget):
             self._timestamp_group_anchor = index
 
     def _on_seek(self, time: float) -> None:
-        """Seek audio to a specific time (timestamp button clicked)."""
+        """Seek without dropping an active audio output pipeline."""
         audio = self._mw.audio_manager
-        if audio.duration > 0:
-            audio.current_time = time
+        if audio.duration <= 0:
+            return
+        was_playing = not audio.paused
+        audio.current_time = time
+        if was_playing:
+            QTimer.singleShot(0, lambda: audio.play() if audio.paused else None)
 
     def _on_edit_timestamp(self, index: int) -> None:
         """Open a dialog to manually edit a timestamp."""

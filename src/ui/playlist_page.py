@@ -661,17 +661,6 @@ class PlaylistPage(QScrollArea):
         self._layout.setContentsMargins(24, 20, 24, 20)
         self._layout.setSpacing(14)
 
-        heading = QVBoxLayout()
-        heading.setSpacing(4)
-        title = QLabel("媒体库")
-        title.setProperty("uiRole", "pageTitle")
-        heading.addWidget(title)
-        subtitle = QLabel("按文件夹浏览本地音乐，搜索歌曲或筛选歌词进度。")
-        subtitle.setProperty("uiRole", "pageSubtitle")
-        subtitle.setWordWrap(True)
-        heading.addWidget(subtitle)
-        self._layout.addLayout(heading)
-
         toolbar_frame = QFrame()
         toolbar_frame.setProperty("uiRole", "toolbar")
         toolbar = QHBoxLayout(toolbar_frame)
