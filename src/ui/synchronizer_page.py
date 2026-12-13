@@ -18,6 +18,7 @@ from PyQt6.QtWidgets import (
     QInputDialog,
     QLabel,
     QLineEdit,
+    QMenu,
     QMessageBox,
     QPlainTextEdit,
     QPushButton,
@@ -173,6 +174,10 @@ class SynchronizerPage(QWidget):
         self._btn_save.setToolTip("保存并覆写源 LRC 文件")
         self._btn_save.clicked.connect(self._on_save)
 
+        self._btn_bookmarks = QPushButton("书签")
+        self._btn_bookmarks.setToolTip("打开书签列表并跳转到歌词位置")
+        self._btn_bookmarks.clicked.connect(self._show_bookmark_menu)
+
         self._btn_unfinished = QPushButton("可能未完成")
         self._btn_unfinished.setToolTip(
             "列出媒体库里最后一行歌词时间戳为 0（或没有时间戳）的歌曲，"
@@ -181,7 +186,7 @@ class SynchronizerPage(QWidget):
         self._btn_unfinished.clicked.connect(self._on_show_unfinished)
 
         for button in (self._btn_new, self._btn_import, self._btn_export, self._btn_edit,
-                       self._btn_pattern_match, self._btn_unfinished):
+                       self._btn_pattern_match, self._btn_bookmarks, self._btn_unfinished):
             button.setProperty("uiRole", "quiet")
         self._btn_save.setProperty("uiRole", "primary")
         toolbar.addWidget(self._btn_new)
@@ -192,6 +197,7 @@ class SynchronizerPage(QWidget):
         toolbar.addWidget(self._btn_translate)
         toolbar.addWidget(self._btn_pattern_match)
         toolbar.addStretch()
+        toolbar.addWidget(self._btn_bookmarks)
         toolbar.addWidget(self._btn_unfinished)
         toolbar.addSpacing(6)
         toolbar.addWidget(self._btn_save)
@@ -1249,6 +1255,21 @@ class SynchronizerPage(QWidget):
         if index in self._multi_selected:
             self._timestamp_group_anchor = index
 
+    def _show_bookmark_menu(self) -> None:
+        state = self._mw.lrc_state
+        menu = QMenu(self._btn_bookmarks)
+        bookmarks = sorted(i for i in state.bookmarks if 0 <= i < len(state.lyric))
+        if not bookmarks:
+            empty = menu.addAction("暂无书签")
+            empty.setEnabled(False)
+        else:
+            for index in bookmarks:
+                line = state.lyric[index]
+                label = line.text.strip() or "（空歌词行）"
+                action = menu.addAction(f"{index + 1:03d}  {label}")
+                action.triggered.connect(lambda checked=False, i=index: self._jump_to_bookmark(i))
+        menu.exec(self._btn_bookmarks.mapToGlobal(self._btn_bookmarks.rect().bottomLeft()))
+
     def _on_bookmark_toggled(self, index: int) -> None:
         state = self._mw.lrc_state
         if not 0 <= index < len(state.lyric):
@@ -1268,6 +1289,7 @@ class SynchronizerPage(QWidget):
                 multi_selected=index in self._multi_selected,
             )
         self._mw.config.set_lyric_bookmarks(self._mw.lyric_source_path, state.bookmarks)
+        self._btn_bookmarks.setText(f"书签 ({len(state.bookmarks)})" if state.bookmarks else "书签")
 
     def _jump_to_bookmark(self, index: int) -> None:
         """Scroll to a bookmarked line without touching playback."""
@@ -1539,6 +1561,9 @@ class SynchronizerPage(QWidget):
     def _load_bookmarks(self) -> None:
         path = self._mw.lyric_source_path
         self._mw.lrc_state.set_bookmarks(set(self._mw.config.get_lyric_bookmarks(path)) if path else set())
+        if hasattr(self, "_btn_bookmarks"):
+            count = len(self._mw.lrc_state.bookmarks)
+            self._btn_bookmarks.setText(f"书签 ({count})" if count else "书签")
 
     def _on_document_replaced(self) -> None:
         self._multi_selected.clear()

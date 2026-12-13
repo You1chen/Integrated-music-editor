@@ -500,8 +500,6 @@ class _LyricRow(_RowFrame):
         bookmark_action = menu.addAction(
             "★ 移除书签" if self._bookmarked else "☆ 添加书签"
         )
-        jump_action = menu.addAction("→ 跳转到书签")
-        jump_action.setEnabled(self._bookmarked)
         menu.addSeparator()
         delete_action = menu.addAction("🗑️ 删除 (Delete)")
         merge_action = menu.addAction("🔗 合并 (Ctrl+H)")
@@ -517,9 +515,6 @@ class _LyricRow(_RowFrame):
         )
         bookmark_action.triggered.connect(
             lambda: self.bookmark_toggled.emit(self._index)
-        )
-        jump_action.triggered.connect(
-            lambda: self.bookmark_jump.emit(self._index)
         )
         delete_action.triggered.connect(
             lambda: self.delete_requested.emit()
