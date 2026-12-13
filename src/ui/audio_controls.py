@@ -384,6 +384,7 @@ class AudioControls(QWidget):
         if path:
             menu = QMenu(self)
             info_action = menu.addAction("歌曲信息")
+            rebind_action = menu.addAction("修复音频输出（重新绑定设备）")
             probe_action = menu.addAction("音频解码诊断")
             selected = menu.exec(self._more_btn.mapToGlobal(
                 self._more_btn.rect().bottomLeft()
@@ -394,6 +395,16 @@ class AudioControls(QWidget):
                     {"path": path, "title": self._title_label.toolTip()},
                     self,
                 ).exec()
+            elif selected == rebind_action:
+                device = self._mw.audio_manager.rebind_audio_output()
+                if device:
+                    self._mw.toast_overlay.show_toast(
+                        "success", f"已切换到音频设备：{device}"
+                    )
+                else:
+                    self._mw.toast_overlay.show_toast(
+                        "warning", "未找到可用的音频输出设备"
+                    )
             elif selected == probe_action:
                 QMessageBox.information(
                     self,

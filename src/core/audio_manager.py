@@ -15,7 +15,7 @@ from PyQt6.QtCore import (
     QUrl,
     pyqtSignal,
 )
-from PyQt6.QtMultimedia import QAudioOutput, QMediaPlayer
+from PyQt6.QtMultimedia import QAudioOutput, QMediaDevices, QMediaPlayer
 
 from .lrc_parser import guard
 
@@ -94,6 +94,11 @@ class AudioManager(QObject):
         self._player = QMediaPlayer()
         self._output = QAudioOutput()
         self._player.setAudioOutput(self._output)
+        # A Bluetooth/HDMI endpoint can disappear and leave QAudioOutput bound to
+        # a dead device: the player clock keeps running while nothing is audible.
+        # Rebinding to the live default output recovers without a restart.
+        self._devices = QMediaDevices(self)
+        self._devices.audioOutputsChanged.connect(self._on_audio_outputs_changed)
         # Position/playback state to restore after a deliberate decoder reload.
         self._pending_resume: tuple[str, float, bool] | None = None
         # A seek requested before the current media finished loading.
@@ -278,6 +283,43 @@ class AudioManager(QObject):
         self._ready_notified = False
         self._player.setSource(source)
         return True
+
+    def rebind_audio_output(self) -> str:
+        """Re-attach the player to the current default output device.
+
+        Returns the device description. Playback position and state survive the
+        swap, so a headset that reconnected mid-song resumes where it was.
+        """
+        device = QMediaDevices.defaultAudioOutput()
+        if device.isNull():
+            return ""
+        position = self.current_time
+        playing = not self.paused
+        volume = self._output.volume()
+        muted = self._output.isMuted()
+        output = QAudioOutput(self)
+        output.setDevice(device)
+        output.setVolume(volume)
+        output.setMuted(muted)
+        old = self._output
+        self._output = output
+        self._player.setAudioOutput(output)
+        old.deleteLater()
+        if position > 0:
+            self._player.setPosition(int(position * 1000))
+        if playing:
+            self._player.play()
+        return device.description()
+
+    def _on_audio_outputs_changed(self) -> None:
+        """Follow the system default device so audio never stays on a dead one."""
+        if self._player.source().isEmpty():
+            return
+        current = self._output.device()
+        default = QMediaDevices.defaultAudioOutput()
+        if default.isNull() or current.id() == default.id():
+            return
+        self.rebind_audio_output()
 
     def notify_file_metadata_changed(self, path: str) -> None:
         """Refresh current-track consumers after a successful tag write."""
