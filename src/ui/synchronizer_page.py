@@ -1339,14 +1339,8 @@ class SynchronizerPage(QWidget):
         self.setFocus()
 
     def _on_seek(self, time: float) -> None:
-        """Seek without dropping an active audio output pipeline."""
-        audio = self._mw.audio_manager
-        if audio.duration <= 0:
-            return
-        was_playing = not audio.paused
-        audio.current_time = time
-        if was_playing:
-            QTimer.singleShot(0, lambda: audio.play() if audio.paused else None)
+        """Jump to a lyric timestamp without changing playback state."""
+        self._mw.audio_manager.seek_to_timestamp(time)
 
     def _on_edit_timestamp(self, index: int) -> None:
         """Open a dialog to manually edit a timestamp."""

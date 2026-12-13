@@ -157,11 +157,7 @@ class LyricAxisWidget(QScrollArea):
         self._align.start(0)
 
     def _seek(self, timestamp: float) -> None:
-        audio = self._mw.audio_manager
-        was_playing = not audio.paused
-        audio.current_time = timestamp
-        if was_playing:
-            QTimer.singleShot(0, lambda: audio.play() if audio.paused else None)
+        self._mw.audio_manager.seek_to_timestamp(timestamp)
         self._align.start(0)
 
     def cycle_mode(self) -> None:

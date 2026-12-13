@@ -99,6 +99,12 @@ class AudioManager(QObject):
         # A seek requested before the current media finished loading.
         self._pending_seek: tuple[str, float] | None = None
         self._ready_notified = False
+        self._timestamp_target: float | None = None
+        self._timestamp_timer = QTimer(self)
+        self._timestamp_timer.setSingleShot(True)
+        self._timestamp_timer.setTimerType(Qt.TimerType.PreciseTimer)
+        self._timestamp_timer.setInterval(90)
+        self._timestamp_timer.timeout.connect(self._flush_timestamp)
 
         self._timer = QTimer()
         self._timer.setTimerType(Qt.TimerType.PreciseTimer)
@@ -158,10 +164,31 @@ class AudioManager(QObject):
     @current_time.setter
     def current_time(self, time: float) -> None:
         """Seek to position in seconds; defer until the media is loaded."""
+        self._cancel_timestamp_seek()
         if self._player.duration() > 0:
             self._player.setPosition(int(time * 1000))
         elif self.src:
             self._pending_seek = (self.src, time)
+
+    def seek_to_timestamp(self, time: float) -> None:
+        """Apply the first click immediately, then keep only the latest rapid click."""
+        if not self.src:
+            return
+        if self._timestamp_timer.isActive():
+            self._timestamp_target = time
+        else:
+            self.current_time = time
+            self._timestamp_timer.start()
+
+    def _flush_timestamp(self) -> None:
+        target = self._timestamp_target
+        self._timestamp_target = None
+        if target is not None:
+            self.seek_to_timestamp(target)
+
+    def _cancel_timestamp_seek(self) -> None:
+        self._timestamp_timer.stop()
+        self._timestamp_target = None
 
     @property
     def volume(self) -> float:
@@ -199,7 +226,7 @@ class AudioManager(QObject):
     def restart(self) -> None:
         """Rewind to the start and play."""
         if self._player.duration() > 0:
-            self._player.setPosition(0)
+            self.current_time = 0
             self._player.play()
 
     def step(self, modifiers: Any, offset: float, target: Optional[float] = None) -> float:
@@ -234,6 +261,7 @@ class AudioManager(QObject):
         # Notify queue owners before QMediaPlayer starts emitting asynchronous
         # status/duration signals.  This lets them cancel a pending autoplay
         # for the source that has just been replaced.
+        self._cancel_timestamp_seek()
         self.source_changed.emit(url)
         # Reloading the same URL is only needed after metadata changes. Keep the
         # output pipeline alive for ordinary seek/play calls.
@@ -318,6 +346,7 @@ class AudioManager(QObject):
                         if playing:
                             self._player.play()
         elif status == QMediaPlayer.MediaStatus.EndOfMedia:
+            self._cancel_timestamp_seek()
             self.media_ended.emit()
 
     def _on_playback_state_changed(self, state: QMediaPlayer.PlaybackState) -> None:
@@ -342,6 +371,7 @@ class AudioManager(QObject):
             QMediaPlayer.Error.AccessDeniedError: "音频访问被拒绝",
         }
         msg = error_messages.get(error, error_string or "未知音频错误")
+        self._cancel_timestamp_seek()
         self._pending_resume = None
         self._pending_seek = None
         self.error_occurred.emit(msg)
