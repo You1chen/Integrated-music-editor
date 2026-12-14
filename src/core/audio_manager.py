@@ -99,6 +99,12 @@ class AudioManager(QObject):
         # Rebinding to the live default output recovers without a restart.
         self._devices = QMediaDevices(self)
         self._devices.audioOutputsChanged.connect(self._on_audio_outputs_changed)
+        # Switching the Windows default between two present devices does not
+        # always change the device list, so also poll the default at a low rate.
+        self._device_poll = QTimer(self)
+        self._device_poll.setInterval(2000)
+        self._device_poll.timeout.connect(self._follow_default_output)
+        self._device_poll.start()
         # Position/playback state to restore after a deliberate decoder reload.
         self._pending_resume: tuple[str, float, bool] | None = None
         # A seek requested before the current media finished loading.
@@ -322,6 +328,9 @@ class AudioManager(QObject):
 
     def _on_audio_outputs_changed(self) -> None:
         """Follow the system default device so audio never stays on a dead one."""
+        self._follow_default_output()
+
+    def _follow_default_output(self) -> None:
         if self._player.source().isEmpty():
             return
         current = self._output.device()
