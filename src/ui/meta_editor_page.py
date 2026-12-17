@@ -1005,6 +1005,19 @@ class MetaEditorPage(QScrollArea):
             if path != self._last_audio_path:
                 return
 
+        old_dir = os.path.dirname(path)
+        _stem, ext = os.path.splitext(os.path.basename(path))
+        new_path = ""
+        if new_stem != _stem:
+            candidate = os.path.join(old_dir, new_stem + ext)
+            if os.path.normpath(candidate) != os.path.normpath(path):
+                new_path = candidate
+                if os.path.exists(new_path):
+                    self._mw.toast_overlay.show_toast(
+                        "warning", f"目标文件已存在：{new_stem}{ext}"
+                    )
+                    return
+
         was_playing = not audio.paused
         position = audio.current_time
         url = audio.src or QUrl.fromLocalFile(path).toString()
@@ -1014,6 +1027,8 @@ class MetaEditorPage(QScrollArea):
         self._saving = True
         self._mw._quiet_transaction = True
         saved = False
+        final_path = path
+        rename_error = ""
         try:
             # Commit any inline lyric edit and quietly embed pending lyric changes
             # before releasing the audio file. No transient checkpoint bookmark is
@@ -1029,73 +1044,56 @@ class MetaEditorPage(QScrollArea):
             if audio.src:
                 audio.release_current_source()
             saved = self._save_to_audio_with_retry(path)
+            if saved and new_path:
+                # Rename inside the released window, before the decoder reopens
+                # the old path (otherwise Windows refuses with WinError 32).
+                try:
+                    self._rename_with_retry(path, new_path)
+                except OSError as error:
+                    rename_error = str(error)
+                else:
+                    final_path = new_path
+                    self._mw.audio_renamed(path, new_path)
+                    self._mw.config.remember_mp3_path(new_path)
         except Exception as error:
             self._mw.toast_overlay.show_toast("warning", f"元信息保存失败：{error}")
             saved = False
         finally:
             self._mw._quiet_transaction = False
-            audio.reload_after_file_change(url, position, was_playing)
+            reload_url = QUrl.fromLocalFile(final_path).toString()
+            audio.reload_after_file_change(reload_url, position, was_playing)
             self._saving = False
         if not saved:
             return
 
-        self._mw.audio_manager.notify_file_metadata_changed(path)
-        self._last_audio_path = path  # This form already contains the saved values.
-        self._notify_playlist(path, "")
+        self._mw.audio_manager.notify_file_metadata_changed(final_path)
+        self._last_audio_path = final_path  # This form already contains the saved values.
+        self._notify_playlist(path, final_path if final_path != path else "")
         self._restore_lyric_position(selected_row)
-        self._drop_transient_bookmarks(path, bookmarks_before)
-        self._mw.toast_overlay.show_toast("success", "元信息已保存到音频文件")
-
-        old_dir = os.path.dirname(path)
-        _stem, ext = os.path.splitext(os.path.basename(path))
-        if new_stem == _stem:
-            return
-
-        new_path = os.path.join(old_dir, new_stem + ext)
-        if os.path.normpath(new_path) == os.path.normpath(path):
-            return
-
-        if os.path.exists(new_path):
+        self._drop_transient_bookmarks(final_path, bookmarks_before)
+        if final_path != path:
             self._mw.toast_overlay.show_toast(
-                "warning",
-                f"目标文件已存在：{new_stem}{ext}",
+                "success", f"元信息已保存，并重命名为：{os.path.basename(final_path)}"
             )
-            return
-
-        if not self._mw.persist_lyric_before_replace():
-            return
-
-        self._mw.audio_manager._player.stop()
-        self._mw.audio_manager._player.setSource(QUrl())
-
-        try:
-            os.rename(path, new_path)
-        except OSError as e:
-            self._mw.toast_overlay.show_toast("warning", f"重命名失败：{e}")
-            self._mw.audio_manager.set_source(
-                QUrl.fromLocalFile(path).toString()
+        elif rename_error:
+            self._mw.toast_overlay.show_toast(
+                "warning", f"元信息已保存，但重命名失败：{rename_error}"
             )
-            return
+        else:
+            self._mw.toast_overlay.show_toast("success", "元信息已保存到音频文件")
 
-        old_lrc = os.path.splitext(path)[0] + ".lrc"
-        if os.path.isfile(old_lrc):
-            new_lrc = os.path.join(old_dir, new_stem + ".lrc")
+    def _rename_with_retry(self, old_path: str, new_path: str) -> None:
+        """Rename once the OS has dropped the decoder's handle on the old file."""
+        import time
+
+        for attempt in range(15):
             try:
-                os.rename(old_lrc, new_lrc)
+                os.rename(old_path, new_path)
+                return
             except OSError:
-                pass
-
-        url = QUrl.fromLocalFile(new_path).toString()
-        if not self._mw.audio_manager.set_source(url):
-            return
-        self._mw.config.remember_mp3_path(new_path)
-        self._last_audio_path = new_path
-
-        self._notify_playlist(path, new_path)
-
-        self._mw.toast_overlay.show_toast(
-            "success", f"已重命名为：{new_stem}{ext}"
-        )
+                if attempt == 14:
+                    raise
+                time.sleep(min(0.05 * (attempt + 1), 0.25))
 
     def _save_to_audio_with_retry(self, path: str) -> bool:
         """Write tags, letting a just-released decoder handle close first."""

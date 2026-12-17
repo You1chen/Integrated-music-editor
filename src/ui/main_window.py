@@ -428,6 +428,29 @@ class MainWindow(QMainWindow):
         self._commit_lyric_inputs()
         return self._write_current_lyric(reload_audio=reload_audio)
 
+    def audio_renamed(self, old_path: str, new_path: str) -> None:
+        """Keep the current lyric document and bookmarks attached after a rename."""
+        current = self._lyric_source_path
+        if current and os.path.normcase(os.path.abspath(current)) == os.path.normcase(
+            os.path.abspath(old_path)
+        ):
+            self._lyric_source_path = new_path
+        marks = set(self.config.get_lyric_bookmarks(old_path))
+        if marks:
+            self.config.set_lyric_bookmarks(new_path, marks)
+            self.config.set_lyric_bookmarks(old_path, set())
+        last_lrc = self.config.get_last_lrc_path()
+        if last_lrc and os.path.normcase(os.path.abspath(last_lrc)) == os.path.normcase(
+            os.path.abspath(old_path)
+        ):
+            self.config.set_last_lrc_path(new_path)
+        if self._lyric_source_path and os.path.normcase(
+            os.path.abspath(self._lyric_source_path)
+        ) == os.path.normcase(os.path.abspath(new_path)):
+            sync = self.content_stack._pages.get(PageRoute.SYNCHRONIZER)
+            if sync is not None:
+                sync.refresh_bookmark_state()
+
     def remove_lyric_bookmarks(self, path: str) -> None:
         """Clear a file's bookmarks and sync the open document when it matches."""
         self.config.set_lyric_bookmarks(path, set())
