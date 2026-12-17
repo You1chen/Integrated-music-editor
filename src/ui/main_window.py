@@ -67,6 +67,8 @@ class MainWindow(QMainWindow):
         self._lyric_source_path = ""
         self._dismissed_checkpoint_row: int | None = None
         self._saved_lyric_text = ""
+        # Set while a metadata write commits pending lyric edits silently.
+        self._quiet_transaction = False
 
         self._pending_theme: dict | None = None
         self._prefs_debounce = QTimer(self)
@@ -455,9 +457,12 @@ class MainWindow(QMainWindow):
         if sync is not None:
             sync.refresh_bookmark_state()
 
-    def persist_lyric_before_replace(self, *, reload_audio: bool = True) -> bool:
+    def persist_lyric_before_replace(
+        self, *, reload_audio: bool = True, checkpoint: bool = True
+    ) -> bool:
         self._commit_lyric_inputs()
-        self._automatic_checkpoint()
+        if checkpoint:
+            self._automatic_checkpoint()
         text = self.lrc_state.stringify(self._format_options)
         if text != self._saved_lyric_text:
             ok, message = self._write_current_lyric(reload_audio=reload_audio)

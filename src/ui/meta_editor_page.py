@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 from typing import TYPE_CHECKING
 
-from PyQt6.QtCore import QRect, Qt, QUrl
+from PyQt6.QtCore import QRect, Qt, QTimer, QUrl
 from PyQt6.QtGui import (
     QColor, QIcon, QImage, QPainter, QPainterPath, QPen, QPixmap,
 )
@@ -584,6 +584,9 @@ class MetaEditorPage(QScrollArea):
         layout.addStretch()
 
         self._last_audio_path: str = ""
+        # While a metadata write is in flight the source is deliberately
+        # released and reloaded; ignore those transient source-change signals.
+        self._saving = False
         self._mw.audio_manager.current_source_changed.connect(self._on_source_changed)
         self._mw.audio_manager.file_metadata_changed.connect(self._invalidate_metadata)
         self._refresh()
@@ -958,6 +961,12 @@ class MetaEditorPage(QScrollArea):
         self._cover_info.setText("")
 
     def _on_source_changed(self) -> None:
+        if self._saving:
+            return
+        path = self._mw.audio_manager.local_path
+        if path and path == self._last_audio_path:
+            # Same file reloaded (lyric/tag write): the form already matches it.
+            return
         self._invalidate_metadata()
         self._refresh()
 
@@ -976,7 +985,8 @@ class MetaEditorPage(QScrollArea):
 
     def _on_save(self) -> None:
         """Write the form values to the audio file, renaming the file if the name changed."""
-        path = self._mw.audio_manager.local_path
+        audio = self._mw.audio_manager
+        path = audio.local_path
         if not path:
             self._mw.toast_overlay.show_toast("warning", "请先载入音频文件")
             return
@@ -989,30 +999,51 @@ class MetaEditorPage(QScrollArea):
             return
 
         if path != self._last_audio_path:
+            # A lyric write may have reloaded the same file; re-read it and go on
+            # silently instead of refusing the first click.
             self._refresh()
-            self._mw.toast_overlay.show_toast("warning", "请确认最新的元信息后再保存")
-            return
-        audio = self._mw.audio_manager
-        current = audio.local_path
-        released = None
-        if current and os.path.normcase(os.path.abspath(current)) == os.path.normcase(os.path.abspath(path)):
-            # The decoder must let go of the file before it is rewritten, and
-            # re-read it afterwards, or every later seek is shifted by the tag size.
-            released = audio.release_current_source()
+            if path != self._last_audio_path:
+                return
+
+        was_playing = not audio.paused
+        position = audio.current_time
+        url = audio.src or QUrl.fromLocalFile(path).toString()
+        selected_row = self._mw.lrc_state.select_index
+        bookmarks_before = set(self._mw.lrc_state.bookmarks)
+
+        self._saving = True
+        self._mw._quiet_transaction = True
+        saved = False
         try:
-            saved = self._save_to_audio(path)
+            # Commit any inline lyric edit and quietly embed pending lyric changes
+            # before releasing the audio file. No transient checkpoint bookmark is
+            # added: the user is not leaving the song.
+            source = self._mw.lyric_source_path
+            if source and os.path.normcase(os.path.abspath(source)) == os.path.normcase(
+                os.path.abspath(path)
+            ):
+                if not self._mw.persist_lyric_before_replace(
+                    reload_audio=False, checkpoint=False
+                ):
+                    return
+            if audio.src:
+                audio.release_current_source()
+            saved = self._save_to_audio_with_retry(path)
         except Exception as error:
             self._mw.toast_overlay.show_toast("warning", f"元信息保存失败：{error}")
             saved = False
         finally:
-            if released is not None:
-                audio.reload_after_file_change(*released)
+            self._mw._quiet_transaction = False
+            audio.reload_after_file_change(url, position, was_playing)
+            self._saving = False
         if not saved:
             return
 
         self._mw.audio_manager.notify_file_metadata_changed(path)
         self._last_audio_path = path  # This form already contains the saved values.
         self._notify_playlist(path, "")
+        self._restore_lyric_position(selected_row)
+        self._drop_transient_bookmarks(path, bookmarks_before)
         self._mw.toast_overlay.show_toast("success", "元信息已保存到音频文件")
 
         old_dir = os.path.dirname(path)
@@ -1065,6 +1096,53 @@ class MetaEditorPage(QScrollArea):
         self._mw.toast_overlay.show_toast(
             "success", f"已重命名为：{new_stem}{ext}"
         )
+
+    def _save_to_audio_with_retry(self, path: str) -> bool:
+        """Write tags, letting a just-released decoder handle close first."""
+        import time
+
+        last_error: Exception | None = None
+        for attempt in range(4):
+            try:
+                if self._save_to_audio(path):
+                    return True
+                return False
+            except OSError as error:
+                last_error = error
+                if attempt < 3:
+                    time.sleep(0.06 * (attempt + 1))
+        if last_error is not None:
+            raise last_error
+        return False
+
+    def _restore_lyric_position(self, row: int) -> None:
+        """Bring the lyric list back to the row being edited after the reload."""
+        state = self._mw.lrc_state
+
+        def apply() -> None:
+            from ..core.constants import PageRoute
+
+            sync = self._mw.content_stack._pages.get(PageRoute.SYNCHRONIZER)
+            if sync is None:
+                return
+            index = row if 0 <= row < len(state.lyric) else state.select_index
+            sync._pending_row_scroll = index
+            sync._scroll_to_row(index)
+
+        QTimer.singleShot(0, apply)
+
+    def _drop_transient_bookmarks(self, path: str, bookmarks_before: set[int]) -> None:
+        """Remove any bookmark auto-added while saving; the user is still on this row."""
+        state = self._mw.lrc_state
+        if state.bookmarks == bookmarks_before:
+            return
+        state.set_bookmarks(bookmarks_before)
+        self._mw.config.set_lyric_bookmarks(path, bookmarks_before)
+        from ..core.constants import PageRoute
+
+        sync = self._mw.content_stack._pages.get(PageRoute.SYNCHRONIZER)
+        if sync is not None:
+            sync.refresh_bookmark_state()
 
 
 def _id3_text(tags: ID3, frame_cls) -> str:

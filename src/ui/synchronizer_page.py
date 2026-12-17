@@ -1536,14 +1536,16 @@ class SynchronizerPage(QWidget):
             return
         if not new_text.strip() and old_text.strip():
             state.delete_lines({index})
-            self._mw.toast_overlay.show_toast(
-                "success", f"第 {index + 1} 行歌词已删除"
-            )
+            if not getattr(self._mw, "_quiet_transaction", False):
+                self._mw.toast_overlay.show_toast(
+                    "success", f"第 {index + 1} 行歌词已删除"
+                )
         else:
             state.set_text(index, new_text)
-            self._mw.toast_overlay.show_toast(
-                "success", f"第 {index + 1} 行歌词已更新"
-            )
+            if not getattr(self._mw, "_quiet_transaction", False):
+                self._mw.toast_overlay.show_toast(
+                    "success", f"第 {index + 1} 行歌词已更新"
+                )
 
     def _on_lyric_split_done(self, index: int, cleaned_text: str, positions: list) -> None:
         """Inline split confirmed — update state with the split."""
