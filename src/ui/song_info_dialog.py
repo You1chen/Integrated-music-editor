@@ -24,6 +24,7 @@ from PyQt6.QtWidgets import (
 import mutagen
 from mutagen.id3 import ID3
 
+from ..core.constants import PageRoute
 from ..core.cover_art import read_cover_image
 from ..core.lrc_parser import (
     LyricLine,
@@ -32,6 +33,7 @@ from ..core.lrc_parser import (
     parse as parse_lrc,
     stringify as stringify_lrc,
 )
+from .metadata_suggest import MetadataSuggestionBinder, MetadataVocabulary
 
 if TYPE_CHECKING:
     from .main_window import MainWindow
@@ -308,6 +310,8 @@ class SongInfoDialog(QDialog):
             inp = QLineEdit()
             form.addRow(f"{label}:", inp)
             self._inputs[key] = inp
+        self._suggestions = MetadataSuggestionBinder(self._inputs, self)
+        self._reload_suggestions()
         meta_layout.addLayout(form)
 
         meta_save = QPushButton("保存元信息")
@@ -335,6 +339,16 @@ class SongInfoDialog(QDialog):
         self._tabs.addTab(lyric_tab, "歌词")
 
         self._load()
+
+    def _reload_suggestions(self) -> None:
+        """Offer values already present in the library, album-aware for artists."""
+        songs: list[dict] = []
+        page = self._mw.content_stack._pages.get(PageRoute.PLAYLIST)
+        if page is not None and hasattr(page, "get_all_songs"):
+            songs = page.get_all_songs()
+        if not songs:
+            songs = self._mw.config.get_playlist_cache().get("songs", [])
+        self._suggestions.set_vocabulary(MetadataVocabulary(songs))
 
     def _load(self) -> None:
         pix = _read_cover(self._path)

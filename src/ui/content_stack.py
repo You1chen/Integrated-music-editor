@@ -538,6 +538,24 @@ def apply_theme(prefs: dict) -> None:
         margin: 4px 8px;
     }}
 
+    /* ── Metadata suggestion popup ─────────────────── */
+    #suggestionPopup {{
+        background: {surface};
+        color: {fg};
+        border: 1px solid {border_strong};
+        border-radius: {radius_sm};
+        padding: 4px;
+        outline: 0;
+    }}
+    #suggestionPopup::item {{
+        padding: 6px 10px;
+        border-radius: 4px;
+    }}
+    #suggestionPopup::item:selected {{
+        background: {accent_soft};
+        color: {fg};
+    }}
+
     /* ── GroupBox ──────────────────────────────────── */
     QGroupBox {{
         border: none;

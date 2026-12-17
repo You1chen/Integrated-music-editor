@@ -32,6 +32,9 @@ from mutagen.id3 import (
     APIC, COMM, ID3, TALB, TCOM, TCON, TDRC, TEXT, TIT2, TPE1, TPE2, TYER,
 )
 
+from ..core.constants import PageRoute
+from .metadata_suggest import MetadataSuggestionBinder, MetadataVocabulary
+
 if TYPE_CHECKING:
     from .main_window import MainWindow
 
@@ -583,6 +586,7 @@ class MetaEditorPage(QScrollArea):
         layout.addWidget(self._editor)
         layout.addStretch()
 
+        self._suggestions = MetadataSuggestionBinder(self._inputs, self)
         self._last_audio_path: str = ""
         # While a metadata write is in flight the source is deliberately
         # released and reloaded; ignore those transient source-change signals.
@@ -605,10 +609,22 @@ class MetaEditorPage(QScrollArea):
         row.addWidget(widget, 1)
         return row
 
+    # ── Metadata suggestions ───────────────────────────────────────────────
+    def _reload_metadata_vocabulary(self) -> None:
+        """Rebuild candidates from the scanned library (playlist page is freshest)."""
+        songs: list[dict] = []
+        page = self._mw.content_stack._pages.get(PageRoute.PLAYLIST)
+        if page is not None and hasattr(page, "get_all_songs"):
+            songs = page.get_all_songs()
+        if not songs:
+            songs = self._mw.config.get_playlist_cache().get("songs", [])
+        self._suggestions.set_vocabulary(MetadataVocabulary(songs))
+
     def showEvent(self, event) -> None:
         """Refresh form when the page becomes visible."""
         super().showEvent(event)
         self._refresh()
+        self._reload_metadata_vocabulary()
 
     def _refresh(self) -> None:
         """Re-read audio tags and populate the form."""
