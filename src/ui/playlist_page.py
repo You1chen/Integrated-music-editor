@@ -86,8 +86,6 @@ class _ScanWorker(QThread):
                         and cached.get("size") == st.st_size
                     ):
                         song = dict(cached)
-                        stem = os.path.splitext(full_path)[0]
-                        song["has_lrc"] = os.path.isfile(stem + ".lrc")
                         songs.append(song)
                         seen.add(key)
                         continue
@@ -154,7 +152,7 @@ class _ScanWorker(QThread):
                         pass
 
                     stem = os.path.splitext(full_path)[0]
-                    has_lrc = os.path.isfile(stem + ".lrc")
+                    has_lrc = _tags_have_lyrics(tags) or os.path.isfile(stem + ".lrc")
 
                     songs.append({
                         "path": full_path,
@@ -197,12 +195,29 @@ def _norm_path(p: str) -> str:
 _EMPTY_HINT = "请选择一个音乐文件夹开始扫描"
 
 
+def _tags_have_lyrics(tags) -> bool:
+    """Whether Mutagen tags carry embedded (unsynchronized) lyrics."""
+    if tags is None:
+        return False
+    try:
+        from mutagen.id3 import ID3
+
+        if isinstance(tags, ID3):
+            return bool(tags.getall("USLT"))
+        for key in ("LYRICS", "lyrics", "UNSYNCEDLYRICS", "unsyncedlyrics", "\xa9lyr"):
+            if tags.get(key):
+                return True
+    except Exception:
+        return False
+    return False
+
+
 def _recompute_unfinished_flags(songs: list[dict], config: ConfigManager) -> bool:
-    """Recompute flags from same-stem LRC bookmarks, ignoring cached values."""
+    """Recompute flags from bookmarks keyed by the audio file path."""
     changed = False
     for song in songs:
         path = song.get("path")
-        flag = bool(path and config.has_lyric_bookmarks(os.path.splitext(path)[0] + ".lrc"))
+        flag = bool(path and config.has_lyric_bookmarks(path))
         if song.get("unfinished") != flag:
             changed = True
         song["unfinished"] = flag
@@ -356,7 +371,7 @@ class _SongRow(QWidget):
         self._lrc_label = QLabel()
         self._lrc_label.setProperty("uiRole", "pageSubtitle")
         self._lrc_label.setObjectName("lyricStatusDot")
-        self._lrc_label.setToolTip("存在同名歌词文件")
+        self._lrc_label.setToolTip("音频内嵌有歌词")
         lyric_layout.addWidget(self._lrc_label, alignment=Qt.AlignmentFlag.AlignCenter)
         layout.addWidget(self._lyric_cell)
 
@@ -437,11 +452,11 @@ class _SongRow(QWidget):
         if has_lrc and s.get("unfinished"):
             self._lrc_label.setText("●")
             self._lrc_label.setToolTip(
-                "同名歌词有手动或自动书签，可能未完成"
+                "歌词有手动或自动书签，可能未完成"
             )
         else:
             self._lrc_label.setText("●" if has_lrc else "")
-            self._lrc_label.setToolTip("存在同名歌词文件")
+            self._lrc_label.setToolTip("音频内嵌有歌词")
         self._lrc_label.setVisible(has_lrc)
 
         dur = s.get("duration", 0)
@@ -1050,8 +1065,8 @@ class PlaylistPage(QScrollArea):
             pass
 
         lrc_path = os.path.splitext(actual)[0] + ".lrc"
-        has_lrc = os.path.isfile(lrc_path)
-        unfinished = self._mw.config.has_lyric_bookmarks(lrc_path)
+        has_lrc = _tags_have_lyrics(getattr(audio, "tags", None)) or os.path.isfile(lrc_path)
+        unfinished = self._mw.config.has_lyric_bookmarks(actual)
 
         try:
             st = os.stat(actual)

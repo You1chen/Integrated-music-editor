@@ -353,20 +353,28 @@ class SongInfoDialog(QDialog):
             self._inputs[key].setText(value)
 
         lrc_path = _lrc_path(self._path)
-        if _norm(self._mw.lyric_source_path) == _norm(lrc_path):
+        if _norm(self._mw.lyric_source_path) == _norm(self._path):
             self._info = dict(self._mw.lrc_state.info)
             self._old_lines, self._old_meta = _build_plain(self._mw.lrc_state)
-        elif os.path.isfile(lrc_path):
-            try:
-                with open(lrc_path, "r", encoding="utf-8") as f:
-                    text = f.read()
-                state = parse_lrc(text, TrimOptions())
-                self._info = dict(state.info)
-                self._old_lines, self._old_meta = _build_plain(state)
-            except Exception:
-                self._info, self._old_lines, self._old_meta = {}, [], []
         else:
-            self._info, self._old_lines, self._old_meta = {}, [], []
+            from ..core.embedded_lyrics import read_embedded_lyrics
+
+            text = read_embedded_lyrics(self._path)
+            if not text and os.path.isfile(lrc_path):
+                try:
+                    with open(lrc_path, "r", encoding="utf-8") as f:
+                        text = f.read()
+                except Exception:
+                    text = ""
+            if text:
+                try:
+                    state = parse_lrc(text, TrimOptions())
+                    self._info = dict(state.info)
+                    self._old_lines, self._old_meta = _build_plain(state)
+                except Exception:
+                    self._info, self._old_lines, self._old_meta = {}, [], []
+            else:
+                self._info, self._old_lines, self._old_meta = {}, [], []
         self._lyric_edit.setPlainText("\n".join(self._old_lines))
 
     def _on_save_meta(self) -> None:
@@ -401,23 +409,26 @@ class SongInfoDialog(QDialog):
         )
         state = LrcState(info=dict(self._info), lyric=lyric)
         text = stringify_lrc(state, self._mw.format_options)
-        lrc_path = _lrc_path(self._path)
-        is_current = (
-            _norm(self._mw.audio_manager.local_path) == _norm(self._path)
-            or _norm(self._mw.lyric_source_path) == _norm(lrc_path)
-        )
+        is_current = _norm(self._mw.audio_manager.local_path) == _norm(self._path)
         if is_current and not self._mw.persist_lyric_before_replace():
             return
+        from ..core.embedded_lyrics import write_embedded_lyrics
+
+        audio = self._mw.audio_manager
+        released = audio.release_current_source() if is_current else None
         try:
-            self._mw.config.write_lyric_file(lrc_path, text)
-        except OSError as e:
+            write_embedded_lyrics(self._path, text)
+        except Exception as e:
             self._mw.toast_overlay.show_toast("warning", f"歌词保存失败：{e}")
             return
-        self._mw.toast_overlay.show_toast("success", "歌词已保存")
+        finally:
+            if released is not None:
+                audio.reload_after_file_change(*released)
+        self._mw.toast_overlay.show_toast("success", "歌词已内嵌到音频文件")
         self._refresh_playlist()
 
         if is_current:
-            self._mw.adopt_lyric_document(text, lrc_path)
+            self._mw.adopt_lyric_document(text, self._path)
         self._old_lines, self._old_meta = _build_plain(state)
 
     def _refresh_playlist(self) -> None:

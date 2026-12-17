@@ -159,11 +159,11 @@ class SynchronizerPage(QWidget):
         self._btn_new.clicked.connect(self._on_new_draft)
 
         self._btn_import = QPushButton("导入")
-        self._btn_import.setToolTip("导入 LRC 文件")
+        self._btn_import.setToolTip("把 LRC/TXT 内容内嵌到当前歌曲")
         self._btn_import.clicked.connect(self._on_import)
 
         self._btn_export = QPushButton("导出")
-        self._btn_export.setToolTip("导出 LRC 文件")
+        self._btn_export.setToolTip("把内嵌歌词导出为 LRC 文件")
         self._btn_export.clicked.connect(self._on_export)
 
         self._btn_edit = QPushButton("编辑")
@@ -171,7 +171,7 @@ class SynchronizerPage(QWidget):
         self._btn_edit.clicked.connect(self._on_edit_text)
 
         self._btn_save = QPushButton("保存")
-        self._btn_save.setToolTip("保存并覆写源 LRC 文件")
+        self._btn_save.setToolTip("把歌词内嵌保存到当前音频文件")
         self._btn_save.clicked.connect(self._on_save)
 
         self._btn_bookmarks = QPushButton("书签")
@@ -341,28 +341,18 @@ class SynchronizerPage(QWidget):
             self._resume_after_edit(was_playing)
 
     def _on_new_draft(self) -> None:
-        """Create a blank draft named after the currently loaded audio file."""
+        """Start a blank embedded lyric document for the loaded audio."""
         was_playing = self._pause_for_edit()
         try:
             mp3_path = self._mw.audio_manager.local_path
             if not mp3_path:
                 QMessageBox.information(self, "提示", "请先加载音频文件")
                 return
-
-            lrc_path = _mp3_to_lrc_path(mp3_path)
-
-            if os.path.exists(lrc_path):
-                QMessageBox.warning(
-                    self,
-                    "同名文件已存在",
-                    f"已存在同名文件：{os.path.basename(lrc_path)}\n"
-                    "新建草稿保存时会覆盖它，请换一个文件名。",
-                )
+            if not self._mw.replace_lyric_document("", mp3_path):
                 return
-
-            if not self._mw.replace_lyric_document("", lrc_path):
-                return
-            self._mw.toast_overlay.show_toast("success", f"已创建新草稿：{os.path.basename(lrc_path)}")
+            self._mw.toast_overlay.show_toast(
+                "success", f"已新建空白歌词：{os.path.basename(mp3_path)}"
+            )
         finally:
             self._resume_after_edit(was_playing)
 
@@ -420,32 +410,39 @@ class SynchronizerPage(QWidget):
                 QMessageBox.warning(self, "错误", f"导入失败：{e}")
 
     def _do_smart_import(self) -> None:
-        """Look for ``{audio_stem}.lrc`` next to the MP3 and load it."""
+        """Load lyrics already embedded in the audio, or a legacy sidecar file."""
         mp3_path = self._mw.audio_manager.local_path
         if not mp3_path:
             self._mw.toast_overlay.show_toast("warning", "未找到音频文件路径")
             self._file_browser_import()
             return
 
-        lrc_path = _mp3_to_lrc_path(mp3_path)
+        from ..core.embedded_lyrics import read_embedded_lyrics
 
+        embedded = read_embedded_lyrics(mp3_path)
+        if embedded.strip():
+            if self._mw.replace_lyric_document(embedded, mp3_path):
+                self._mw.toast_overlay.show_toast("success", "已加载音频内嵌歌词")
+                return
+
+        lrc_path = _mp3_to_lrc_path(mp3_path)
         if os.path.exists(lrc_path):
             try:
                 if self._mw.load_lyric_file(lrc_path):
-                    self._mw.toast_overlay.show_toast("success", "已加载同名歌词文件")
+                    self._mw.toast_overlay.show_toast("success", "已导入同名 LRC 歌词")
             except (OSError, UnicodeError) as e:
                 QMessageBox.warning(self, "错误", f"加载歌词文件失败：{e}")
         else:
             reply = QMessageBox.question(
                 self,
                 "新建草稿",
-                "未找到歌词文件，是否新建草稿？",
+                "未找到歌词，是否新建空白歌词？",
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                 QMessageBox.StandardButton.Yes,
             )
             if reply == QMessageBox.StandardButton.Yes:
-                if self._mw.replace_lyric_document("", lrc_path):
-                    self._mw.toast_overlay.show_toast("success", "已创建新草稿")
+                if self._mw.replace_lyric_document("", mp3_path):
+                    self._mw.toast_overlay.show_toast("success", "已创建空白歌词")
             else:
                 self._file_browser_import()
 
@@ -676,7 +673,7 @@ class SynchronizerPage(QWidget):
             if answer != QMessageBox.StandardButton.Yes:
                 return
             try:
-                self._mw.remove_lyric_bookmarks(os.path.splitext(path)[0] + ".lrc")
+                self._mw.remove_lyric_bookmarks(path)
             except OSError as error:
                 QMessageBox.warning(dialog, "移除失败", f"无法保存书签：{error}")
                 return
@@ -722,7 +719,7 @@ class SynchronizerPage(QWidget):
         dlg_layout.setSpacing(16)
 
         msg_label = QLabel(
-            "\"保存\"会覆写你的源文件，\n此操作不可撤销，是否预览覆写效果？"
+            "\"保存\"会把歌词内嵌写入当前音频文件，\n此操作不可撤销，是否预览写入效果？"
         )
         msg_label.setWordWrap(True)
         msg_label.setStyleSheet("font-size: 14px;")

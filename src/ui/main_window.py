@@ -20,6 +20,11 @@ from PyQt6.QtWidgets import (
 from ..core.audio_manager import AudioManager, AudioState, AudioStateData
 from ..core.config_manager import ConfigManager
 from ..core.constants import InputAction, PageRoute, PlayMode
+from ..core.embedded_lyrics import (
+    is_audio_file,
+    read_embedded_lyrics,
+    write_embedded_lyrics,
+)
 from ..core.keybinding import KeyBindingManager
 from ..core.lrc_parser import FormatOptions, Fixed, TrimOptions
 from ..core.lrc_state import LrcStateManager
@@ -341,11 +346,11 @@ class MainWindow(QMainWindow):
         url = QUrl.fromLocalFile(audio) if os.path.isfile(audio) else QUrl(self.config.get_audio_src())
         recent = self.config.get_last_lrc_path() if self.config.get_remember_last_lrc() else ""
         try:
-            if recent and os.path.isfile(recent):
+            if not url.isEmpty():
+                self._prepare_audio_source(url)
+            elif recent and os.path.isfile(recent):
                 with open(recent, encoding="utf-8-sig") as stream:
                     self.adopt_lyric_document(stream.read(), recent)
-            elif not url.isEmpty():
-                self._prepare_audio_source(url)
         except (OSError, UnicodeError) as error:
             self._warn_lyric(f"上次的歌词无法读取：{error}")
 
@@ -379,9 +384,11 @@ class MainWindow(QMainWindow):
         if sync is not None:
             sync.commit_pending_lyric_input()
 
-    def _write_current_lyric(self) -> tuple[bool, str]:
+    def _write_current_lyric(self, *, reload_audio: bool = True) -> tuple[bool, str]:
         text = self.lrc_state.stringify(self._format_options)
         path = self._lyric_source_path
+        if path and is_audio_file(path):
+            return self._write_embedded_lyric(path, text, reload_audio=reload_audio)
         if not path:
             path = self.config.get_unsourced_archive_path(text)
         try:
@@ -393,9 +400,31 @@ class MainWindow(QMainWindow):
             return True, "歌词已保存"
         return True, f"无关联歌词文件，已保存到恢复目录：{path}"
 
-    def save_lyric_document(self) -> tuple[bool, str]:
+    def _write_embedded_lyric(
+        self, audio_path: str, text: str, *, reload_audio: bool = True
+    ) -> tuple[bool, str]:
+        """Embed lyrics in the audio file, reloading the decoder around the write."""
+        audio = self.audio_manager
+        current = audio.local_path
+        is_current = bool(
+            current
+            and os.path.normcase(os.path.abspath(current))
+            == os.path.normcase(os.path.abspath(audio_path))
+        )
+        released = audio.release_current_source() if is_current else None
+        try:
+            write_embedded_lyrics(audio_path, text)
+        except Exception as error:
+            return False, f"歌词写入音频失败，已保留当前编辑\n{audio_path}\n{error}"
+        finally:
+            if released is not None and reload_audio and not self._closing:
+                audio.reload_after_file_change(*released)
+        self._saved_lyric_text = text
+        return True, "歌词已内嵌到音频文件"
+
+    def save_lyric_document(self, *, reload_audio: bool = True) -> tuple[bool, str]:
         self._commit_lyric_inputs()
-        return self._write_current_lyric()
+        return self._write_current_lyric(reload_audio=reload_audio)
 
     def remove_lyric_bookmarks(self, path: str) -> None:
         """Clear a file's bookmarks and sync the open document when it matches."""
@@ -426,12 +455,12 @@ class MainWindow(QMainWindow):
         if sync is not None:
             sync.refresh_bookmark_state()
 
-    def persist_lyric_before_replace(self) -> bool:
+    def persist_lyric_before_replace(self, *, reload_audio: bool = True) -> bool:
         self._commit_lyric_inputs()
         self._automatic_checkpoint()
         text = self.lrc_state.stringify(self._format_options)
         if text != self._saved_lyric_text:
-            ok, message = self._write_current_lyric()
+            ok, message = self._write_current_lyric(reload_audio=reload_audio)
             if not ok:
                 self._warn_lyric(message)
                 return False
@@ -453,7 +482,7 @@ class MainWindow(QMainWindow):
         self._dismissed_checkpoint_row = None
         self.lrc_state.init_from_text(text, self._trim_options, new_document=True)
         self._saved_lyric_text = self.lrc_state.stringify(self._format_options)
-        if not self._restoring_draft:
+        if not self._restoring_draft and path and not is_audio_file(path):
             try:
                 self.config.remember_lrc_path(path)
             except OSError as error:
@@ -467,16 +496,18 @@ class MainWindow(QMainWindow):
         return True
 
     def load_lyric_file(self, path: str) -> bool:
-        if self._lyric_source_path and os.path.normcase(os.path.abspath(path)) == os.path.normcase(
-            os.path.abspath(self._lyric_source_path)
-        ):
-            return True
+        """Import an .lrc/.txt file into the current song's embedded lyrics."""
         with open(path, encoding="utf-8-sig") as stream:
             text = stream.read()
-        return self.replace_lyric_document(text, path)
+        target = self.audio_manager.local_path or path
+        if target and os.path.normcase(os.path.abspath(target)) == os.path.normcase(
+            os.path.abspath(path)
+        ) and is_audio_file(path):
+            return True
+        return self.replace_lyric_document(text, target)
 
     def _prepare_audio_source(self, url: QUrl) -> bool:
-        if not self.persist_lyric_before_replace():
+        if not self.persist_lyric_before_replace(reload_audio=False):
             return False
         audio = url.toLocalFile()
         if not os.path.isfile(audio):
@@ -484,6 +515,10 @@ class MainWindow(QMainWindow):
             return True
         stem = os.path.splitext(audio)[0]
         lrc_path = stem + ".lrc"
+        text = read_embedded_lyrics(audio)
+        if text:
+            self.adopt_lyric_document(text, audio)
+            return True
         for path in (lrc_path, stem + ".txt"):
             if os.path.isfile(path):
                 try:
@@ -492,20 +527,10 @@ class MainWindow(QMainWindow):
                 except (OSError, UnicodeError) as error:
                     self._warn_lyric(f"无法读取新曲目的歌词：{error}")
                     return False
-                if path == lrc_path:
-                    self.adopt_lyric_document(text, path)
-                    return True
-                break
-        else:
-            text = ""
-        try:
-            # A same-name TXT can seed the new LRC without changing the TXT.
-            with open(lrc_path, "x", encoding="utf-8", newline="") as stream:
-                stream.write(text)
-        except OSError as error:
-            self._warn_lyric(f"无法新建同名歌词文件：{error}")
-            return False
-        self.adopt_lyric_document(text, lrc_path)
+                # Legacy sidecar text seeds the embedded document on next save.
+                self.adopt_lyric_document(text, audio)
+                return True
+        self.adopt_lyric_document("", audio)
         return True
 
     def _on_sync_page_changed(self, active: bool) -> None:
@@ -811,8 +836,9 @@ class MainWindow(QMainWindow):
              "在「歌词制作」页编辑歌词时，播放模式会锁定为单次播放，"
              "防止编辑到一半自动切歌。"),
             ("③ 导入歌词",
-             "点击「歌词制作」页面的「导入」按钮，选择歌词文件。\n"
-             "如果歌曲旁边有同名 .lrc/.txt 文件，软件会自动加载。\n"
+             "歌词直接内嵌在音频文件中，选择歌曲即可载入。\n"
+             "点击「歌词制作」页面的「导入」按钮可把 LRC 文本合并进当前歌曲；"
+             "「导出」可另存为 .lrc 文件。\n"
              "也可以直接在歌词输入框中粘贴歌词，按 Enter 提交。"),
             ("④ 开始打轴",
              "这是最核心的步骤：\n"
@@ -829,10 +855,10 @@ class MainWindow(QMainWindow):
              "• 右键菜单 → 编辑 / 拆分 / 追加新行\n"
              "• Ctrl+H → 合并相邻选中行，保留首行的时间戳"),
             ("⑥ 保存导出",
-             "• Ctrl+S 保存 → 直接覆盖源歌词文件\n"
-             "• Ctrl+Shift+S 导出 → 另存为新文件\n"
+             "• Ctrl+S 保存 → 把歌词内嵌写入当前音频文件\n"
+             "• Ctrl+Shift+S 导出 → 另存为 .lrc 文件\n"
              "• 退出、切歌或导入另一份歌词前会自动保存修改\n"
-              "• 新曲目没有同名 LRC 时会自动创建"),
+             "• 「导入」可把 .lrc/.txt 的内容内嵌进当前歌曲"),
         ]
         for title, desc in steps:
             _section(lay_flow, title, desc)
